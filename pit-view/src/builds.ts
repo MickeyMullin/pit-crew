@@ -1,16 +1,17 @@
 // src/builds.ts
-// builds of work items (section 13 of DESIGN.md, Builds): Start in Claude or Start in Codex claims the item's Dispatch task, makes a worktree and a branch off the fetched primary branch, and starts pit-crew's build-item there with the task as its brief. The conductor watches the session as it watches a review in tandem's reviewers; its result links the PR and the session to the item, tells Dispatch, and hands the PR to a review, after which the fix router takes over. A question waits for the owner and starts nothing. Every dependency is an argument
+// builds of work items (section 13 of DESIGN.md, Builds): a start in Claude or Codex, on the model picked in the Start panel (src/startpanel.ts), claims the item's Dispatch task, makes a worktree and a branch off the fetched primary branch, and starts pit-crew's build-item there with the task as its brief. The conductor watches the session as it watches a review in tandem's reviewers; its result links the PR and the session to the item, tells Dispatch, and hands the PR to a review, after which the fix router takes over. A question waits for the owner and starts nothing. Every dependency is an argument
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { mkdir } from 'node:fs/promises'
-import { buildActor, buildAnswerMax, buildArgs, buildCommand, buildHandoffFile, buildInvocation, branchNameOf, briefText, answerWords, chooseBuildModel, doneNote, endedNote, instructionsText, parseBuildResult, questionNote, startNote } from './build.ts'
-import type { BriefLine, BriefTicket, BuildAnswer, BuildEarlier, BuildPlace, BuildResult } from './build.ts'
+import { buildActor, buildAnswerMax, buildArgs, buildCommand, buildHandoffFile, buildInvocation, branchFor, answerWords, chooseBuildModel, doneNote, endedNote, instructionsText, parseBuildResult, questionNote, startNote } from './build.ts'
+import type { BuildAnswer, BuildEarlier, BuildPlace, BuildResult } from './build.ts'
+import { taskBrief } from './buildbrief.ts'
 import { buildFact, buildView, openBuildStore } from './buildstore.ts'
 import type { Build, BuildFact, BuildStatus, BuildView, OutboxItem, Unanswered } from './buildstore.ts'
 import type { BuildReview } from './buildreview.ts'
 import { runStep } from './conductor.ts'
 import type { AttemptRecord, Child, ChildExit } from './conductor.ts'
-import { defaultBranchTemplate, expandHome, tildePath } from './config.ts'
+import { expandHome, tildePath } from './config.ts'
 import type { Clock, Config, RunnerName } from './config.ts'
 import type { Decider, PointQuestion } from './decisions.ts'
 import { DispatchError } from './dispatch.ts'
@@ -25,7 +26,7 @@ import { providerFailureKinds } from './providerfailure.ts'
 import { otherProvider, providerLabels, providers, sessionKeyOf } from './providers.ts'
 import type { ProviderProblems } from './providers.ts'
 import { fixStallMs, fixWakeMs, runActivity, stallAnswer } from './routerjob.ts'
-import { day, localDateOf } from './time.ts'
+import { day } from './time.ts'
 import type { Work } from './work.ts'
 
 const minuteMs = 60_000
@@ -50,6 +51,13 @@ export class BuildRefused extends Error {
     this.status = status
     this.everyItem = everyItem
   }
+}
+
+// a failed read or claim as the refusal the routes answer, with what that leaves undone
+export const dispatchRefusal = (error: unknown, undone = '. Nothing was started'): BuildRefused => {
+  if (!(error instanceof DispatchError)) return new BuildRefused(502, messageOf(error), true)
+  const status = error.status === 404 ? 404 : error.kind === 'status' && error.status !== null && error.status < 500 && error.status !== 401 ? 409 : 502
+  return new BuildRefused(status, `${error.message}${undone}`, status === 502)
 }
 
 // a PR as GitHub has it now
@@ -737,37 +745,13 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
 
   // ---- a start ----
 
-  const linesOf = (dispatchId: number): BriefLine[] =>
-    db.prepare(`SELECT r.number, r.source_kind, r.text, r.detail, r.source_url FROM links l JOIN register r ON r.number = CAST(l.ref AS INTEGER)
-      WHERE l.dispatch_id = ? AND l.kind = 'register' AND l.removed_at IS NULL ORDER BY r.number`).all(dispatchId).map((row) => ({
-      number: Number(row.number),
-      sourceKind: String(row.source_kind),
-      text: row.text === null ? null : String(row.text),
-      detail: row.detail === null ? null : String(row.detail),
-      sourceUrl: row.source_url === null ? null : String(row.source_url),
-    }))
-
-  const ticketOf = (task: TaskDetail['task']): BriefTicket | null => {
-    const key = task.externalTicket?.key ?? null
-    if (key === null) return null
-    const row = db.prepare('SELECT summary, status, url FROM tickets WHERE key = ? COLLATE NOCASE').get(key)
-    const text = (name: string): string | null => typeof row?.[name] === 'string' ? row[name] : null
-    return { key, summary: text('summary'), status: text('status'), url: text('url') ?? task.externalTicket?.url ?? null }
-  }
-
-  const dispatchRefusal = (error: unknown): BuildRefused => {
-    if (!(error instanceof DispatchError)) return new BuildRefused(502, messageOf(error), true)
-    const status = error.status === 404 ? 404 : error.kind === 'status' && error.status !== null && error.status < 500 && error.status !== 401 ? 409 : 502
-    return new BuildRefused(status, `${error.message}. Nothing was started`, status === 502)
-  }
-
   const open = (): void => {
     if (closed) throw new BuildRefused(503, 'the server is closing', true)
   }
 
   const start = async (dispatchId: number, input: unknown, actor: string, mayStart?: StartCheck): Promise<BuildView> => {
     open()
-    const usage = 'send { "runner": "claude" | "codex", "model"?: "a registry id of that runner" }'
+    const usage = 'send { "runner": "claude" | "codex", "model"?: "a registry id of that runner, or for claude the name of a model family" }'
     if (!isObject(input)) throw new BuildRefused(400, usage)
     const { runner: asked, model: picked, ...rest } = input
     if (Object.keys(rest).length > 0) throw new BuildRefused(400, `unknown field ${Object.keys(rest)[0]}; ${usage}`)
@@ -781,7 +765,8 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
     if (item.action.kind !== 'start') throw new BuildRefused(409, `work item ${dispatchId} cannot be started now. ${item.reason}`)
     starting.add(dispatchId)
     try {
-      const { dispatchUrl, constraints, branchTemplate } = config.work
+      const settings = config.work
+      const { dispatchUrl } = settings
       const clone = await cloneFor(config)
       const problem = (await deps.problems())[runner]
       if (problem !== undefined) throw new BuildRefused(409, `${problem}. Nothing was started`)
@@ -795,7 +780,7 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
         throw dispatchRefusal(error)
       })
       if (detail === null) throw new BuildRefused(404, `Dispatch has no task ${dispatchId}`)
-      const { task, checklist } = detail
+      const { task } = detail
       if (task.status !== 'open' || !task.readiness.ready) throw new BuildRefused(409, `Dispatch does not have task ${dispatchId} ready now${task.readiness.blockers.length === 0 ? '' : `: ${task.readiness.blockers.map((blocker) => blocker.reason ?? blocker.title ?? blocker.code).join('; ')}`}. Nothing was started`)
       const permitted = (): void => {
         const refusal = mayStart?.(detail) ?? null
@@ -805,8 +790,7 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
       const size = task.suggestedModel ?? null
       const model = chooseBuildModel(config, runner, size, picked ?? null)
       if ('problem' in model) throw new BuildRefused(422, `${model.problem}. Nothing was started`)
-      const taskUrl = `${(config.dispatchUrl ?? dispatchUrl).replace(/\/+$/, '')}/tasks/${dispatchId}`
-      const brief = briefText({ task: { id: task.id, title: task.title, kind: task.kind, body: task.body, url: taskUrl }, checklist, register: linesOf(dispatchId), ticket: ticketOf(task), constraints: constraints ?? null })
+      const brief = taskBrief(db, config, settings, detail)
       // what Dispatch has still to be told of an earlier build goes first. A release that cannot be sent now is not sent later either while this build has the task
       await flush()
       // the row is made in the turn that claims, so whatever comes after it, a release above all, sees this build. It is there before the claim, so a server that stops between the two gives the task back at its next start
@@ -828,9 +812,7 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
         throw new BuildRefused(502, `${messageOf(error)}. Nothing was started. In case Dispatch takes the claim, the task is released once it shows it`, true)
       }
       try {
-        const local = localDateOf(clock.now(), deps.timeZone)
-        const name = branchNameOf(branchTemplate ?? defaultBranchTemplate, { id: dispatchId, title: task.title, kind: task.kind, ticketKey: task.externalTicket?.key ?? null, mmdd: `${String(local.month).padStart(2, '0')}${String(local.day).padStart(2, '0')}` })
-        const made = store.update(row.id, await makeWorktree(clone, config.repo, name))
+        const made = store.update(row.id, await makeWorktree(clone, config.repo, branchFor(settings, task, clock.now(), deps.timeZone)))
         await launch(row.id, { resume: null, earlier: null, answer: null })
         told(row.id, { op: 'note', text: startNote(runner, model.model, made.branch!, made.base!) })
       } catch (error) {

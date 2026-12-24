@@ -1,5 +1,5 @@
 // public/buildview.ts
-// builds of a work item on the Board and on the item's page (section 13 of DESIGN.md, Builds): the two Start buttons, and the Build panel with the newest build, the question it stopped with and its answer box, Stop, and the earlier sessions. Pure but for the elements: every control carries a data attribute the pages act on, and every string an agent wrote is set as text
+// builds of a work item on the Board and on the item's page (section 13 of DESIGN.md, Builds): the Start button, which opens the Start panel (public/startpanel.ts), and the Build panel with the newest build, the question it stopped with and its answer box, Stop, and the earlier sessions. Pure but for the elements: every control carries a data attribute the pages act on, and every string an agent wrote is set as text
 import type { BuildView } from '../src/buildstore.ts'
 import type { WorkItemView } from '../src/work.ts'
 import type { Tone } from './cells.ts'
@@ -11,15 +11,18 @@ export type BuildRunner = BuildView['runner']
 export const buildRunners: readonly { runner: BuildRunner, label: string }[] = [{ runner: 'claude', label: 'Claude' }, { runner: 'codex', label: 'Codex' }]
 const labelOf = (runner: BuildRunner): string => buildRunners.find((each) => each.runner === runner)?.label ?? runner
 
-// a start the owner pressed on one item: which provider while it is on its way, and the refusal when there was one
+// the Start button's focus key, which the Start panel finds it by when it closes
+export const startFocusKey = (id: number): string => `build-start:${id}`
+// a start the owner pressed in the Start panel of one item: which provider while it is on its way, and the refusal when there was one
 export type StartState = { id: number, runner: BuildRunner | null, error: string }
 
-const startTitle = 'Claims the Dispatch task, makes a worktree and a branch, and starts a session that builds it, pushes the branch, and opens a draft PR'
+const startTitle = 'Choose the provider and model of a build, copy its prompt for another tool, or estimate the model size it needs'
 
-export const startButtons = (id: number, start: StartState | null): HTMLElement => {
+// the one Start button of an item, which opens its Start panel; while any start is on its way every one waits
+export const startButton = (id: number, start: StartState | null): HTMLElement => {
   const own = start?.id === id ? start : null
   return h('div', { class: 'build-start' },
-    ...buildRunners.map(({ runner, label }) => h('button', { type: 'button', class: 'button button-small button-primary', 'data-build-start': id, 'data-runner': runner, 'data-focus-key': `build-start:${id}:${runner}`, title: startTitle, disabled: start?.runner != null }, own?.runner === runner ? 'Starting…' : `Start in ${label}`)),
+    h('button', { type: 'button', class: 'button button-small button-primary', 'data-build-start': id, 'data-focus-key': startFocusKey(id), 'aria-haspopup': 'dialog', title: startTitle, disabled: start?.runner != null }, own?.runner != null ? `Starting in ${labelOf(own.runner)}…` : 'Start…'),
     h('span', { class: 'work-form-status', role: 'status', 'data-tone': own === null || own.error === '' ? null : 'red' }, own?.error ?? ''))
 }
 
@@ -74,7 +77,7 @@ export const buildPanel = (item: Pick<WorkItemView, 'id' | 'action' | 'build'>, 
   const [latest, ...earlier] = state.builds ?? []
   return h('section', { class: 'work-panel', 'data-panel': 'build', 'aria-labelledby': 'work-panel-build' },
     h('h3', { id: 'work-panel-build', class: 'work-panel-title' }, 'Build'),
-    canStart ? startButtons(item.id, state.start) : null,
+    canStart ? startButton(item.id, state.start) : null,
     state.problem === '' ? null : h('p', { class: 'work-problem' }, `The builds could not be read: ${state.problem}`),
     ...(latest === undefined ? [state.builds === null && state.problem === '' ? h('p', { class: 'muted' }, 'Reading the builds…') : canStart ? h('p', { class: 'muted' }, 'No build has run on this item.') : null] : newest(latest, state, nowMs)),
     earlier.length === 0 ? null : h('details', { class: 'build-earlier' }, h('summary', {}, `Earlier sessions (${earlier.length})`),

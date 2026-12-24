@@ -89,6 +89,8 @@ const addedTables: Record<string, string[]> = {
   decisions: ['id', 'at', 'point', 'subject', 'model', 'mode', 'model_answer', 'model_confidence', 'model_error', 'existing_answer', 'used', 'answer', 'agreed'],
   // version 9's: the keys a register line answers to besides its own, after a merge
   register_keys: ['source_kind', 'ext_key', 'number', 'created_at'],
+  // version 20's: each work item's newest model size estimate
+  estimates: ['dispatch_url', 'dispatch_id', 'size', 'reason', 'runner', 'model', 'estimated_at', 'actor', 'task_sha'],
   ...laterColumns,
 }
 const currentColumns: Record<string, string[]> = { ...Object.fromEntries(Object.entries(tableColumns).map(([table, columns]) => [table, [...columns, ...addedColumns[table] ?? []]])), ...addedTables }
@@ -130,9 +132,9 @@ const addColumn: Migration = { from: 1, to: 2, sql: 'ALTER TABLE register ADD CO
 
 test('a new store is at the current version with exactly the planned tables and columns, and no backup', () => withDir((dir) => {
   const store = openWorkStore({ stateDir: dir })
-  assert.equal(schemaVersion, 19)
+  assert.equal(schemaVersion, 20)
   assert.equal(store.path, join(dir, 'work.sqlite'))
-  assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 19)
+  assert.equal(store.db.prepare('PRAGMA user_version').get()?.user_version, 20)
   const names = store.db.prepare('SELECT name FROM sqlite_master WHERE type = \'table\' AND name NOT LIKE \'sqlite_%\' ORDER BY name').all().map((row) => String(row.name))
   assert.deepEqual(names, Object.keys(currentColumns).sort())
   for (const [table, columns] of Object.entries(currentColumns)) assert.deepEqual(store.db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name)), columns, table)
@@ -146,12 +148,12 @@ test('a new store is at the current version with exactly the planned tables and 
   assert.deepEqual(readdirSync(dir), ['work.sqlite'])
 }))
 
-test('the intake, decision log, usage, session, work-item, handoff, Inbox, research, delivery, router, build, sheet, queue, CSV import, export assignee, and evidence migrations take a version 1 store to version 19: every row kept, the new columns empty but for the evidence already there, and a backup before each step', () => withDir((dir) => {
+test('the intake, decision log, usage, session, work-item, handoff, Inbox, research, delivery, router, build, sheet, queue, CSV import, export assignee, evidence, and estimate migrations take a version 1 store to version 20: every row kept, the new columns empty but for the evidence already there, and a backup before each step', () => withDir((dir) => {
   seed(dir)
   const path = workStoreFile(dir)
   const before = dump(path)
   openWorkStore({ stateDir: dir }).close()
-  assert.equal(userVersion(path), 19)
+  assert.equal(userVersion(path), 20)
   assert.deepEqual(dump(path), before)
   assert.equal(userVersion(`${path}.pre-v1.bak`), 1)
   assert.equal(userVersion(`${path}.pre-v2.bak`), 2)
@@ -171,6 +173,7 @@ test('the intake, decision log, usage, session, work-item, handoff, Inbox, resea
   assert.equal(userVersion(`${path}.pre-v16.bak`), 16)
   assert.equal(userVersion(`${path}.pre-v17.bak`), 17)
   assert.equal(userVersion(`${path}.pre-v18.bak`), 18)
+  assert.equal(userVersion(`${path}.pre-v19.bak`), 19)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM decisions').get()?.n)), 0)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM session_files').get()?.n)), 0)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM pr_states').get()?.n)), 0)
@@ -198,9 +201,9 @@ test('a version 10 store, the one before deliveries, gains the later tables a st
   assert.equal(userVersion(path), 10)
   const before = dump(path)
   openWorkStore({ stateDir: dir }).close()
-  assert.equal(userVersion(path), 19)
+  assert.equal(userVersion(path), 20)
   assert.deepEqual(dump(path), before)
-  assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith('.bak')), ['work.sqlite.pre-v10.bak', 'work.sqlite.pre-v11.bak', 'work.sqlite.pre-v12.bak', 'work.sqlite.pre-v13.bak', 'work.sqlite.pre-v14.bak', 'work.sqlite.pre-v15.bak', 'work.sqlite.pre-v16.bak', 'work.sqlite.pre-v17.bak', 'work.sqlite.pre-v18.bak'])
+  assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith('.bak')), ['work.sqlite.pre-v10.bak', 'work.sqlite.pre-v11.bak', 'work.sqlite.pre-v12.bak', 'work.sqlite.pre-v13.bak', 'work.sqlite.pre-v14.bak', 'work.sqlite.pre-v15.bak', 'work.sqlite.pre-v16.bak', 'work.sqlite.pre-v17.bak', 'work.sqlite.pre-v18.bak', 'work.sqlite.pre-v19.bak'])
 }))
 
 test('a version 11 store, the one before the fix router, gains its columns and tables, and then the deliveries columns, with its attention rows kept and a backup of each version', () => withDir((dir) => {
@@ -211,10 +214,10 @@ test('a version 11 store, the one before the fix router, gains its columns and t
   assert.equal(userVersion(path), 11)
   const before = dump(path)
   openWorkStore({ stateDir: dir }).close()
-  assert.equal(userVersion(path), 19)
+  assert.equal(userVersion(path), 20)
   assert.deepEqual(dump(path), before)
   for (const table of ['attention', 'router_prs', 'router_log']) assert.deepEqual(raw(path, (db) => db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name))), currentColumns[table], table)
-  assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith('.bak')), ['work.sqlite.pre-v11.bak', 'work.sqlite.pre-v12.bak', 'work.sqlite.pre-v13.bak', 'work.sqlite.pre-v14.bak', 'work.sqlite.pre-v15.bak', 'work.sqlite.pre-v16.bak', 'work.sqlite.pre-v17.bak', 'work.sqlite.pre-v18.bak'])
+  assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith('.bak')), ['work.sqlite.pre-v11.bak', 'work.sqlite.pre-v12.bak', 'work.sqlite.pre-v13.bak', 'work.sqlite.pre-v14.bak', 'work.sqlite.pre-v15.bak', 'work.sqlite.pre-v16.bak', 'work.sqlite.pre-v17.bak', 'work.sqlite.pre-v18.bak', 'work.sqlite.pre-v19.bak'])
 }))
 
 test('a version 13 store, the one before builds, gains the builds table and then the sheets\' read times, with its rows kept and a backup before each', () => withDir((dir) => {
@@ -225,10 +228,10 @@ test('a version 13 store, the one before builds, gains the builds table and then
   assert.equal(userVersion(path), 13)
   const before = dump(path)
   openWorkStore({ stateDir: dir }).close()
-  assert.equal(userVersion(path), 19)
+  assert.equal(userVersion(path), 20)
   assert.deepEqual(dump(path), before)
   assert.equal(raw(path, (db) => Number(db.prepare('SELECT COUNT(*) AS n FROM builds').get()?.n)), 0)
-  assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith('.bak')), ['work.sqlite.pre-v13.bak', 'work.sqlite.pre-v14.bak', 'work.sqlite.pre-v15.bak', 'work.sqlite.pre-v16.bak', 'work.sqlite.pre-v17.bak', 'work.sqlite.pre-v18.bak'])
+  assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith('.bak')), ['work.sqlite.pre-v13.bak', 'work.sqlite.pre-v14.bak', 'work.sqlite.pre-v15.bak', 'work.sqlite.pre-v16.bak', 'work.sqlite.pre-v17.bak', 'work.sqlite.pre-v18.bak', 'work.sqlite.pre-v19.bak'])
 }))
 
 test('a version 17 store gains the exports\' own assignees, filled in from the tickets an import still holds and left empty for the rest', () => withDir((dir) => {
@@ -275,7 +278,7 @@ test('a version 18 store\'s verdicts and evidence are split from its stored batc
   })
   const before = dump(path)
   openWorkStore({ stateDir: dir }).close()
-  assert.equal(userVersion(path), 19)
+  assert.equal(userVersion(path), 20)
   assert.deepEqual(dump(path), before)
   assert.deepEqual(raw(path, (db) => db.prepare('SELECT number, stated_verdict, stated_evidence, research_verdict, research_evidence FROM register ORDER BY number').all().map((row) => Object.values(row))), [
     [1, null, 'sheet a, changed', 'Done', 'found 1'],

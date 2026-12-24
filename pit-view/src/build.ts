@@ -1,12 +1,14 @@
 // src/build.ts
 // a build of a work item, the pure half (section 13 of DESIGN.md, Builds): the brief its session is handed, the branch it works on, the model it runs on, its command line, and the strict reading of the result.json it leaves. The runner is src/builds.ts and the rows are src/buildstore.ts
-import type { AgentSettings, Config, RunnerName } from './config.ts'
-import type { SuggestedModel } from './dispatch.ts'
+import { defaultBranchTemplate } from './config.ts'
+import type { AgentSettings, Config, RunnerName, WorkSettings } from './config.ts'
+import type { DispatchTask, SuggestedModel } from './dispatch.ts'
 import { contextInvocation, extraInstructionsFlag, isHttpUrl, runners } from './launcher.ts'
 import type { Invocation, LaunchSpec, Parsed } from './launcher.ts'
 import { resolveModels } from './models.ts'
 import type { ModelEntry } from './models.ts'
 import { otherProvider, providerLabels } from './providers.ts'
+import { localDateOf } from './time.ts'
 
 export const buildCommand = 'build-item'
 export const buildResultSchema = 'pit-crew/build-result@1'
@@ -99,6 +101,12 @@ export const branchNameOf = (template: string, facts: BranchFacts): string => {
     .replace(/^[-_./]+|[-_./]+$/g, '')
 }
 
+// the branch of a task under the work settings' template, on this local day
+export const branchFor = (settings: Pick<WorkSettings, 'branchTemplate'>, task: Pick<DispatchTask, 'id' | 'title' | 'kind' | 'externalTicket'>, nowMs: number, timeZone: string): string => {
+  const { month, day } = localDateOf(nowMs, timeZone)
+  return branchNameOf(settings.branchTemplate ?? defaultBranchTemplate, { id: task.id, title: task.title, kind: task.kind, ticketKey: task.externalTicket?.key ?? null, mmdd: `${String(month).padStart(2, '0')}${String(day).padStart(2, '0')}` })
+}
+
 // ---- the model ----
 
 // where a build's model came from: the start's own pick, the task's suggested size, the build slot, or the agent settings
@@ -114,12 +122,14 @@ export const sizeFamilies: Readonly<Record<RunnerName, Readonly<Record<Suggested
 
 const agentModel = (agent: AgentSettings, runner: RunnerName): string | null => runner === 'claude' ? agent.claudeModel : agent.codexModel ?? null
 
-// the pick wins, then the task's size, then the build slot, then the agent settings. A size is a family: the slot's own model when it is of it, else the registry's first of the provider; Claude takes the family's name as it is, and Codex, which has no such alias, goes on to the slot and says so. A slot on the other provider cannot name a model for this one, so the agent settings do
+// the pick, a registry id or for Claude a family's name, wins, then the task's size, then the build slot, then the agent settings. A size is a family: the slot's own model when it is of it, else the registry's first of the provider; Claude takes the family's name as it is, and Codex, which has no such alias, goes on to the slot and says so. A slot on the other provider cannot name a model for this one, so the agent settings do
 export const chooseBuildModel = (config: Pick<Config, 'models' | 'agent'>, runner: RunnerName, size: SuggestedModel | null, picked: string | null = null): BuildModel | { problem: string } => {
   const { registry, slots } = resolveModels(config.models)
   const own = (entry: ModelEntry): boolean => entry.runner === runner
   if (picked !== null) {
     const entry = registry.find((candidate) => candidate.id === picked)
+    // Claude takes a family's name with no entry for it, so the page can offer the model a size means
+    if (entry === undefined && runner === 'claude' && Object.values(sizeFamilies.claude).includes(picked)) return { model: picked, source: 'picked', notice: null }
     if (entry === undefined) return { problem: `${picked} is not in the model registry` }
     return own(entry) ? { model: entry.model, source: 'picked', notice: null } : { problem: `${picked} runs on ${entry.runner}, not ${runner}` }
   }

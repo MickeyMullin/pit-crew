@@ -383,6 +383,8 @@ export const migrationList: readonly Migration[] = [
   },
   // version 19 (section 16 of DESIGN.md, Two writers of a verdict): what a line's source states and what research found, apart, so neither writer replaces the other's. The verdict and evidence columns of version 1, which both wrote, are kept as they were and no longer read or written
   { from: 18, to: 19, run: (db) => splitEvidence(db) },
+  // version 20 (section 13 of DESIGN.md, Builds, The estimate): the newest model size estimate of each work item, with the hash of the task text it read
+  { from: 19, to: 20, sql: 'CREATE TABLE estimates (dispatch_url TEXT NOT NULL, dispatch_id INTEGER NOT NULL, size TEXT NOT NULL, reason TEXT, runner TEXT NOT NULL, model TEXT NOT NULL, estimated_at TEXT NOT NULL, actor TEXT NOT NULL, task_sha TEXT NOT NULL, PRIMARY KEY (dispatch_url, dispatch_id))' },
 ]
 
 export const schemaVersion = 1 + migrationList.length

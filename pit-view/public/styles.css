@@ -6011,6 +6011,40 @@ tr:focus-within .work-add,
   gap: 6px;
 }
 
+/* the Start panel (section 13 of DESIGN.md, Builds, The Start panel), in the work item panel's box */
+
+.start-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* the panel takes focus as it opens, and only its controls show it */
+.start-panel:focus {
+  outline: none;
+}
+
+.start-panel p {
+  margin: 0;
+}
+
+.start-panel-providers {
+  align-self: flex-start;
+}
+
+.start-panel-estimate {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px 0;
+  border-block: 1px solid var(--line);
+}
+
+.start-panel-reason {
+  overflow-wrap: anywhere;
+}
+
 /* the Build panel of a work item's page (section 13 of DESIGN.md, Builds) */
 
 .build-line {

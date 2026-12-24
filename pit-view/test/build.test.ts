@@ -80,6 +80,10 @@ test('the model: the start\'s own pick, then the size Dispatch suggests, then th
   assert.deepEqual(chooseBuildModel(bare, 'claude', 'large', 'sonnet'), { model: 'sonnet', source: 'picked', notice: null })
   assert.deepEqual(chooseBuildModel(bare, 'claude', null, 'gpt-6.1-sol'), { problem: 'gpt-6.1-sol runs on codex, not claude' })
   assert.deepEqual(chooseBuildModel(bare, 'claude', null, 'nope'), { problem: 'nope is not in the model registry' })
+  // Claude also takes a family's name with no entry for it, as a size does; Codex has no such names
+  assert.deepEqual(chooseBuildModel(bare, 'claude', null, 'haiku'), { model: 'haiku', source: 'picked', notice: null })
+  assert.deepEqual(chooseBuildModel(bare, 'codex', null, 'haiku'), { problem: 'haiku is not in the model registry' })
+  assert.deepEqual(chooseBuildModel(bare, 'codex', null, 'luna'), { problem: 'luna is not in the model registry' })
   // every size Dispatch knows has a family on both
   for (const runner of ['claude', 'codex'] as const) assert.deepEqual(Object.keys(sizeFamilies[runner]).sort(), [...suggestedModels].sort())
 })

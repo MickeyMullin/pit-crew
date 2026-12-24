@@ -5,6 +5,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { BuildView } from '../src/buildstore.ts'
+import type { RunnerName } from '../src/config.ts'
 import { commandRunner } from '../src/github.ts'
 import type { WorkItemDetail } from '../src/work.ts'
 import { startServer } from '../src/server.ts'
@@ -44,6 +45,8 @@ export type BuildWorld = {
   gitHook: { before: ((args: string[]) => Promise<void>) | null }
   // the status checks made, and the word the next is answered with; never a real one
   checks: { count: number, word: string }
+  // the estimates run, by provider and arguments, and how the next is answered; never a real one
+  estimates: { runs: { runner: RunnerName, args: string[] }[], answer: (runner: RunnerName, signal: AbortSignal | undefined) => Promise<{ code: number, stdout: string, stderr: string }> }
   // another server over the same home, as after a restart; the first must be closed
   restart: () => Promise<PitServer>
   cleanup: () => Promise<void>
@@ -71,7 +74,12 @@ export const startBuilds = async ({ config = {}, work = {}, runner = fixtureRunn
     checks.count += 1
     return { code: 0, stdout: `${checks.word}\n`, stderr: '' }
   }
-  const extra = { checkRunner, clock: time.clock, timers: time.timers, dispatch: { fetch: world.fetch, socket: null }, launch: launch.deps }
+  const estimates: BuildWorld['estimates'] = { runs: [], answer: async () => ({ code: 0, stdout: 'large: it touches every invented part\n', stderr: '' }) }
+  const estimator = (runner: RunnerName) => (args: string[], options?: { signal?: AbortSignal }) => {
+    estimates.runs.push({ runner, args })
+    return estimates.answer(runner, options?.signal)
+  }
+  const extra = { checkRunner, estimateRunners: { claude: estimator('claude'), codex: estimator('codex') }, clock: time.clock, timers: time.timers, dispatch: { fetch: world.fetch, socket: null }, launch: launch.deps }
   const started = await startPlain({ runner, config: { work: { dispatchUrl: fakeDispatchUrl, project: fakeProject, branchTemplate: '{type}/{slug}', constraints, ...work }, cloneDir: '~/clone', ...config }, extra })
   const { home, logs } = started
   const [origin, clone] = [join(home, 'origin.git'), join(home, 'clone')]
@@ -89,7 +97,7 @@ export const startBuilds = async ({ config = {}, work = {}, runner = fixtureRunn
     get server () {
       return current
     },
-    home, clone, origin, time, launch, world, logs, asked, gitHook, checks,
+    home, clone, origin, time, launch, world, logs, asked, gitHook, checks, estimates,
     restart: async () => {
       const configDir = join(home, '.config', 'pit-view')
       current = await startServer({

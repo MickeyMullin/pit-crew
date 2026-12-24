@@ -167,7 +167,7 @@ test('every focusable control a drawn Board has carries a focus key of its own, 
   const browser = installFakeBrowser((() => Promise.reject(new Error('no request'))) as typeof fetch)
   try {
     const linkedUrl = 'https://example.atlassian.net/browse/ORB-401'
-    // every card action, a ticket link, both Start buttons, an open Verify, the Done disclosure, and two unlinked PRs
+    // every card action, a ticket link, the Start button, an open Verify, the Done disclosure, and two unlinked PRs
     const every: WorkList = {
       ...list,
       items: [

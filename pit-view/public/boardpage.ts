@@ -22,6 +22,7 @@ import { mountSidebar } from './sidebar.ts'
 import { mountSlideOuts, slideOutsOf } from './slideout.ts'
 import { mountStickyHeader } from './sticky.ts'
 import type { BuildRunner } from './buildview.ts'
+import { createStartPanel } from './startpanel.ts'
 import { failText, readWorkList, startBuild, verifyItem } from './workapi.ts'
 import { createWorkPopover } from './workform.ts'
 import type { FormMode } from './workform.ts'
@@ -45,6 +46,8 @@ const state: BoardState = { verify: null, doneOpen: false, start: null }
 let view: View | null = null
 
 const popover = createWorkPopover(document)
+// the Start panel, whose Start is sendStart below
+const startPanel = createStartPanel(document, { token, say, start: (id, runner, model) => void sendStart(id, runner, model) })
 
 const draw = (): void => {
   drawWorkCount(document, list)
@@ -166,6 +169,7 @@ const loadTimeFormat = async (): Promise<void> => {
 const openForm = (anchor: HTMLElement, number: number, mode: FormMode): void => {
   const pr = list?.unlinked.find((candidate) => candidate.number === number)
   if (pr === undefined || list === null) return
+  startPanel.close()
   popover.open(anchor, {
     token,
     pr: { number: pr.number, title: pr.title, tickets: pr.tickets },
@@ -195,12 +199,12 @@ const sendVerify = async (id: number): Promise<void> => {
   draw()
 }
 
-// Start in Claude or Codex: the answer comes once the session has started, a fetch and a worktree later
-const sendStart = async (id: number, runner: BuildRunner): Promise<void> => {
+// Start, pressed in the Start panel: the answer comes once the session has started, a fetch and a worktree later
+const sendStart = async (id: number, runner: BuildRunner, model: string | null): Promise<void> => {
   if (state.start?.runner != null) return
   state.start = { id, runner, error: '' }
   draw()
-  const answer = await startBuild(token, id, runner)
+  const answer = await startBuild(token, id, runner, model)
   state.start = answer.ok ? null : { id, runner: null, error: failText(answer) }
   await reload()
   if (answer.ok) say(`A build of work item #${id} has started in ${runner === 'claude' ? 'Claude' : 'Codex'}`)
@@ -225,7 +229,11 @@ main.addEventListener('click', (event) => {
   const plans = target.closest<HTMLElement>('[data-open-plan]')
   if (plans !== null) return togglePlan(Number(plans.dataset.openPlan))
   const starts = target.closest<HTMLElement>('[data-build-start]')
-  if (starts !== null) return void sendStart(Number(starts.dataset.buildStart), starts.dataset.runner === 'codex' ? 'codex' : 'claude')
+  if (starts !== null) {
+    // the work item panel stays open while it holds text not sent, and nothing opens over it
+    if (!popover.isOpen()) startPanel.toggle(starts, Number(starts.dataset.buildStart))
+    return
+  }
   const verify = target.closest<HTMLElement>('[data-board-verify]')
   if (verify !== null) {
     const id = Number(verify.dataset.boardVerify)
@@ -276,7 +284,7 @@ void loadTimeFormat()
 void Promise.all([reload(), loadView()])
 
 setInterval(() => {
-  if (document.visibilityState === 'hidden' || popover.isOpen() || state.verify !== null) return
+  if (document.visibilityState === 'hidden' || popover.isOpen() || startPanel.isOpen() || state.verify !== null) return
   const active = document.activeElement
   if ((active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) && main.contains(active)) return
   void reload()

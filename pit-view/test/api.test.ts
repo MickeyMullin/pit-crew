@@ -69,6 +69,7 @@ const audit: Record<string, boolean> = {
   workLinkRemove: false,
   workChecklist: false,
   workVerify: false,
+  workEstimate: false,
   workStart: true,
   buildAnswer: true,
   buildStop: false,
@@ -91,8 +92,8 @@ const audit: Record<string, boolean> = {
   queueRun: true,
 }
 
-// the writes a write token may call: work items, the intake's, the CSV import's, and the decision model's ask, which write to the work store (and Dispatch) and never to GitHub
-const bearerWrites = ['workCreate', 'workLinkAdd', 'workLinkRemove', 'workChecklist', 'workVerify', 'intakePost', 'registerPatch', 'registerPromote', 'registerMerge', 'ticketsImport', 'ticketsViewer', 'decisionAsk']
+// the writes a write token may call: work items and their estimates, the intake's, the CSV import's, and the decision model's ask, which write to the work store (and Dispatch) and never to GitHub
+const bearerWrites = ['workCreate', 'workLinkAdd', 'workLinkRemove', 'workChecklist', 'workVerify', 'workEstimate', 'intakePost', 'registerPatch', 'registerPromote', 'registerMerge', 'ticketsImport', 'ticketsViewer', 'decisionAsk']
 
 test('the audit: every POST, PUT, PATCH, and DELETE route is classified, and exactly these write to GitHub and take no token', () => {
   const writes = routeTable.filter((entry) => entry.method !== 'GET')

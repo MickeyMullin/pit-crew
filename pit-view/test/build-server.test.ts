@@ -142,7 +142,7 @@ test('the answer to a question goes to the session that asked, in the same workt
   assert.equal((await told(server, world, 4)).length, 4)
 }))
 
-test('Start in Codex runs build-item in the worktree with the sandbox a linked worktree needs, on the model the task\'s size names, and links the session once Codex names it', () => withBuilds({ task: { suggestedModel: 'large' } }, async (built) => {
+test('a start in Codex runs build-item in the worktree with the sandbox a linked worktree needs, on the model the task\'s size names, and links the session once Codex names it', () => withBuilds({ task: { suggestedModel: 'large' } }, async (built) => {
   const { server, home, clone, launch, world } = built
   const build = await startBuild(server, { runner: 'codex' })
   assert.deepEqual([build.model, build.modelSource, build.sessionId], ['gpt-6.1-sol', 'size', null])

@@ -477,6 +477,36 @@ test('Work item page: a PR in Delivery has focus again when the PR drawer closes
   }, '/work/1')
 })
 
+// what GET /api/work/2/start answers, for an invented item
+const startView = {
+  id: 2, title: 'Invented start', size: null, runner: 'claude', estimate: null, prompt: 'Invented prompt',
+  providers: [{ runner: 'claude', label: 'Claude', problem: null, models: [{ value: 'sonnet', label: 'sonnet' }], pick: { value: 'sonnet', source: 'slot', notice: null } }],
+}
+
+for (const [name, html, path] of [['boardpage', 'board.html', '/board'], ['workpage', 'work.html', '/work/2']] as const) {
+  test(`${name}: Start opens the Start panel, which the page's reads leave open over the page as it was, and has focus again when Escape closes it`, async () => {
+    const item = itemOf(2, { action: { kind: 'start' } })
+    const serve = (url: string, view: View): unknown => {
+      if (url === '/api/work') return { dispatch, note: null, unlinked: [], items: [item] }
+      if (url === '/api/work/2') return { ...item, removedLinks: [] }
+      if (url === '/api/work/2/builds') return { builds: [] }
+      return url === '/api/work/2/start' ? startView : prServe(url, view)
+    }
+    await withPage(name, html, serve, async (page) => {
+      const button = page.one('[data-build-start="2"]')
+      await page.click(button)
+      assert.match(page.one('.start-panel').textContent, /Invented start/)
+      await page.repaint()
+      assert.ok(page.one('[data-build-start="2"]') === button, 'the page waits while the panel is open')
+      await page.escape()
+      assert.equal(page.fake.document.querySelector('.start-panel'), null)
+      assert.ok(page.focused() === page.one('[data-build-start="2"]'))
+      await page.repaint()
+      assert.ok(page.one('[data-build-start="2"]') !== button, 'and reads again once it has closed')
+    }, path)
+  })
+}
+
 test('Board: every focusable control keeps focus through a redraw, which does not scroll to it, and the Verify note keeps its text, caret, and scroll', async () => {
   const list: WorkList = {
     dispatch, note: null,
@@ -487,7 +517,7 @@ test('Board: every focusable control keeps focus through a redraw, which does no
       itemOf(3, { lane: 'done', action: { kind: 'open' } }),
     ],
   }
-  await withPage('boardpage', 'board.html', (url, view) => url === '/api/work' ? list : prServe(url, view), async (page) => {
+  await withPage('boardpage', 'board.html', (url, view) => url === '/api/work' ? list : url === '/api/work/2/start' ? startView : prServe(url, view), async (page) => {
     const controls = () => page.by('main').querySelectorAll('a, button, input, select, textarea, summary, [tabindex], [contenteditable]')
     const kept = async (index: number): Promise<void> => {
       const before = controls()[index]!
@@ -506,15 +536,19 @@ test('Board: every focusable control keeps focus through a redraw, which does no
     // the 30 second read waits while a Verify is open, but other redraws, such as a Start on another card, do not
     await page.click(page.one('[data-board-verify="1"]'))
     const note = () => page.one('textarea[data-verify-note="1"]')
+    press(page.one('[data-build-start="2"]'))
+    await settle()
     const typed = note()
     typed.value = 'Checked the invented crane'
     typed.dispatch('input')
     typed.setSelectionRange(3, 9)
     typed.scrollTop = 24
-    typed.focus()
-    press(page.one('[data-build-start="2"]'))
+    press(page.one('.start-panel [data-start-panel="start"]'))
+    const drawn = note()
+    assert.ok(drawn !== typed, 'the Board was drawn again')
+    drawn.focus()
     await settle()
-    assert.ok(note() !== typed, 'the Board was drawn again')
+    assert.ok(note() !== drawn, 'and again once the start was answered')
     assert.ok(page.focused() === note(), said(page.focused()))
     assert.deepEqual([note().value, note().selectionStart, note().selectionEnd, note().scrollTop], ['Checked the invented crane', 3, 9, 24])
   })

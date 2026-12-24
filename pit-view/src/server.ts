@@ -36,7 +36,7 @@ import { closedSearchLimited, commandRunner, createGh, fetchClosedRange, fetchVi
 import type { RawClosedPr, RawOpenPr, Runner } from './github.ts'
 import { deriveClosedRow, deriveLastReadings, isMine, latestReviewsOf, markedStack, viewerView } from './derive.ts'
 import { createDispatchClient, fileDispatchToken, followDispatch } from './dispatch.ts'
-import type { Fetch, SocketFactory } from './dispatch.ts'
+import type { DispatchClient, Fetch, SocketFactory } from './dispatch.ts'
 import type { ClosedAnswer } from './derive.ts'
 import { closedSearchWindow, dayRange, iso, parseDayKey } from './time.ts'
 import { awaitsCheckedPost, childEnv, chooseStartModel, chooseTandemSecondary, createLauncher, createPostGuard, createReviewLine, createSweepLauncher, fixNeedsPrompt, isTandemRun, LaunchError, notOffered, procsFrom, pushRunnerText, relevancyPromptOf, resolveP3Request, reviewInstructions, runView, slotOfStart, slotStartsView, startKinds, startOptions, systemFs, systemSpawn, tandemSecondaryOf, updateRequest, withExtraInstructions } from './launcher.ts'
@@ -80,6 +80,8 @@ import type { Builds } from './builds.ts'
 import { owedReview, startBuildReview } from './buildreview.ts'
 import { buildHandlers } from './buildroutes.ts'
 import { buildCommand } from './build.ts'
+import { createStartPanel } from './startpanel.ts'
+import type { StartPanel } from './startpanel.ts'
 import { createTriage } from './triage.ts'
 import type { Triage } from './triage.ts'
 import { triageHandlers } from './triageroutes.ts'
@@ -222,6 +224,8 @@ export type ServerOptions = {
   decisionFetch?: typeof fetch
   // the claude command the existing Haiku check of end-of-run, build sizing, and PR link decisions runs through (src/decisioncheck.ts); the real claude when left out, which only a test replaces
   checkRunner?: Runner
+  // the claude and codex commands a model size estimate runs through (src/estimate.ts); the real ones when left out, which only a test replaces
+  estimateRunners?: Readonly<Record<RunnerName, Runner>>
 }
 
 // the fetch a server without Dispatch's gets: every call fails as an unreachable Dispatch does
@@ -644,6 +648,8 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   let deliverer: Deliverer | null = null
   // the builds of work items (section 13 of DESIGN.md, Builds), which need the launcher for the review that follows, so they are made after it
   let builds: Builds | null = null
+  // what the Start panel shows, and its Estimate, on the same store
+  let startPanel: StartPanel | null = null
   // the fix router (section 15 of DESIGN.md) and what it keeps, on the same store
   let routerStore: RouterStore | null = null
   let router: Router | null = null
@@ -1628,12 +1634,26 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
   if (workStore !== null && work !== null && handoffs !== null) {
     const cpu = options.launch.groupCpuTime
     const fetchFrom = options.dispatch ?? { fetch: noDispatch }
+    const client = (dispatchUrl: string): DispatchClient => createDispatchClient({ baseUrl: dispatchUrl, token: dispatchToken, fetch: fetchFrom.fetch })
+    startPanel = createStartPanel({
+      db: workStore.db,
+      work,
+      config: effective,
+      client,
+      problems: providersNow,
+      buildCommand,
+      runners: options.estimateRunners ?? { claude: commandRunner('claude'), codex: commandRunner('codex') },
+      readKey,
+      clock,
+      timeZone: options.timeZone,
+      log,
+    })
     builds = createBuilds({
       db: workStore.db,
       work,
       handoffs,
       config: effective,
-      client: (dispatchUrl) => createDispatchClient({ baseUrl: dispatchUrl, token: dispatchToken, fetch: fetchFrom.fetch }),
+      client,
       git: options.launch.git,
       spawn: options.launch.spawn,
       fs: options.launch.fs,
@@ -2461,7 +2481,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     signOut: (req, res) => signOut(req, res),
     ...intakeHandlers({ intake: () => intake, readJson, json, afterImport: attachLines }),
     ...researchHandlers({ research: () => research, noBody, json, actorName }),
-    ...buildHandlers({ builds: () => builds, readJson, noBody, json, actorName }),
+    ...buildHandlers({ builds: () => builds, panel: () => startPanel, readJson, noBody, json, actorName }),
     ...triageHandlers({ triage: () => triage, readJson, json, actorName }),
     ...ticketHandlers({
       intake: () => intake,
@@ -2643,6 +2663,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     const queueClosing = queue?.close()
     // a build's session keeps going for the next start to find; what is being settled or told ends first
     const building = builds?.close()
+    const estimating = startPanel?.close()
     // both engines stop at once; the cache stays open until the launches and settles they had in flight have written their last
     const engines = Promise.all([launcher.close(), sweepLauncher.close()])
     for (const stream of streams) stream.end()
@@ -2657,6 +2678,7 @@ export const startServer = async (options: ServerOptions): Promise<PitServer> =>
     await retrying
     await routing
     await building
+    await estimating
     await queueClosing
     await work?.close()
     await jira?.close()

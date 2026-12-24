@@ -1,6 +1,7 @@
 // public/workapi.ts
 // the work item requests the pages make (section 13 of DESIGN.md, The pages): the reads of the list, one item, and its Dispatch task, and the writes, each with the page's token; a refusal comes back as the server's words, and status 0 means Pit View did not answer
 import type { BuildView } from '../src/buildstore.ts'
+import type { StartView } from '../src/startpanel.ts'
 import type { LinkView, WorkItemDetail, WorkList, WorkTask } from '../src/work.ts'
 import { tokenHeader } from './agent.ts'
 import { call, getJson } from './runapi.ts'
@@ -38,9 +39,11 @@ export const checkItem = (token: string, id: number, itemId: number, checked: bo
 export const verifyItem = (token: string, id: number, note: string): Promise<Answer<WorkItemDetail>> =>
   send<WorkItemDetail>(token, 'POST', `${workItemRoute(id)}/verify`, note.trim() === '' ? {} : { note: note.trim() })
 
-// builds of an item (section 13 of DESIGN.md, Builds): Start in Claude or Codex, the item's builds, the answer to a build's question, and Stop
-export const startBuild = (token: string, id: number, runner: BuildView['runner']): Promise<Answer<BuildView>> =>
-  send<BuildView>(token, 'POST', `${workItemRoute(id)}/start`, { runner })
+// builds of an item (section 13 of DESIGN.md, Builds): what the Start panel shows and its Estimate, the start on the provider and model chosen there (null leaves the model to the rules), the item's builds, the answer to a build's question, and Stop
+export const readStart = (id: number): Promise<Answer<StartView>> => getJson<StartView>(`${workItemRoute(id)}/start`)
+export const estimateItem = (token: string, id: number): Promise<Answer<StartView>> => send<StartView>(token, 'POST', `${workItemRoute(id)}/estimate`)
+export const startBuild = (token: string, id: number, runner: BuildView['runner'], model: string | null = null): Promise<Answer<BuildView>> =>
+  send<BuildView>(token, 'POST', `${workItemRoute(id)}/start`, { runner, ...(model === null ? {} : { model }) })
 export const readBuilds = (id: number): Promise<Answer<{ builds: BuildView[] }>> => getJson<{ builds: BuildView[] }>(`${workItemRoute(id)}/builds`)
 export const answerBuild = (token: string, build: number, answer: string): Promise<Answer<BuildView>> =>
   send<BuildView>(token, 'POST', `/api/builds/${build}/answer`, { answer: answer.trim() })

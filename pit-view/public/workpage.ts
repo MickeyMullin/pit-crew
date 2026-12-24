@@ -15,6 +15,7 @@ import { mountSlideOuts, slideOutsOf } from './slideout.ts'
 import { mountStickyHeader } from './sticky.ts'
 import { emptyBuildPanel } from './buildview.ts'
 import type { BuildRunner } from './buildview.ts'
+import { createStartPanel } from './startpanel.ts'
 import { answerBuild, attachPr, checkItem, detachLink, failText, readBuilds, readWorkItem, readWorkList, readWorkTask, startBuild, stopBuild } from './workapi.ts'
 import { createWorkPopover } from './workform.ts'
 import type { FormMode } from './workform.ts'
@@ -68,6 +69,8 @@ const busyItems = checklist.busy
 let view: View | null = null
 
 const popover = createWorkPopover(document)
+// the Start panel, whose Start is sendStart below
+const startPanel = createStartPanel(document, { token, say, start: (id, runner, model) => void sendStart(id, runner, model) })
 
 const loadState = (text: string): HTMLElement => h('p', { class: 'load-state', role: 'status' }, text)
 
@@ -217,6 +220,7 @@ const prChoice = (number: number): { number: number, title: string, tickets: str
 const openForm = (anchor: HTMLElement, number: number, mode: FormMode): void => {
   const pr = prChoice(number)
   if (pr === null || list === null) return
+  startPanel.close()
   popover.open(anchor, {
     token,
     pr,
@@ -229,11 +233,11 @@ const openForm = (anchor: HTMLElement, number: number, mode: FormMode): void => 
 }
 
 // a start, an answer, or a stop, one at a time; the page reads the item again once it has ended
-const sendStart = async (id: number, runner: BuildRunner): Promise<void> => {
+const sendStart = async (id: number, runner: BuildRunner, model: string | null): Promise<void> => {
   if (build.start?.runner != null) return
   build.start = { id, runner, error: '' }
   draw()
-  const answer = await startBuild(token, id, runner)
+  const answer = await startBuild(token, id, runner, model)
   build.start = answer.ok ? null : { id, runner: null, error: failText(answer) }
   await reload()
   if (answer.ok) say(`The build has started in ${runner === 'claude' ? 'Claude' : 'Codex'}`)
@@ -272,7 +276,11 @@ main.addEventListener('click', (event) => {
     return
   }
   const starts = target.closest<HTMLElement>('[data-build-start]')
-  if (starts !== null) return void sendStart(Number(starts.dataset.buildStart), starts.dataset.runner === 'codex' ? 'codex' : 'claude')
+  if (starts !== null) {
+    // the work item panel stays open while it holds text not sent, and nothing opens over it
+    if (!popover.isOpen()) startPanel.toggle(starts, Number(starts.dataset.buildStart))
+    return
+  }
   const stops = target.closest<HTMLElement>('[data-build-stop]')
   if (stops !== null) return void sendToBuild('stop', Number(stops.dataset.buildStop))
   const detach = target.closest<HTMLButtonElement>('[data-detach]')
@@ -344,7 +352,7 @@ void loadTimeFormat()
 void Promise.all([reload(), route.kind === 'item' ? loadTask(route.id) : Promise.resolve(), loadView()]).then(draw)
 
 setInterval(() => {
-  if (document.visibilityState === 'hidden' || popover.isOpen()) return
+  if (document.visibilityState === 'hidden' || popover.isOpen() || startPanel.isOpen()) return
   // a list being searched or an item's page being typed in keeps what is on it
   const active = document.activeElement
   if ((active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) && main.contains(active)) return

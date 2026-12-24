@@ -1,0 +1,165 @@
+// test/startpanel-server.test.ts
+// what the Start panel reads and asks on a started server (section 13 of DESIGN.md, Builds, The Start panel): the choices each provider opens with, the prompt for another tool, and an estimate that is run once when asked for, kept, and shown again. No estimate here runs a real model, and everything named is invented
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import type { StartProvider, StartView } from '../src/startpanel.ts'
+import { ask } from './api-world.ts'
+import { body, constraints, page, post, startBuild, startBuilds } from './build-world.ts'
+import type { BuildWorld } from './build-world.ts'
+import { waitFor } from './helpers.ts'
+
+const withPanel = async (options: Parameters<typeof startBuilds>[0], run: (world: BuildWorld) => Promise<void>): Promise<void> => {
+  const world = await startBuilds(options)
+  try {
+    await run(world)
+  } finally {
+    await world.cleanup()
+  }
+}
+const viewOf = async ({ server }: Pick<BuildWorld, 'server'>, id = 1001): Promise<StartView> => {
+  const answer = await ask(server.port, 'GET', `/api/work/${id}/start`)
+  assert.equal(answer.status, 200, answer.body)
+  return body<StartView>(answer)
+}
+const of = (view: StartView, runner: 'claude' | 'codex'): StartProvider => view.providers.find((each) => each.runner === runner)!
+const luna = { registry: [{ id: 'sonnet', runner: 'claude', provider: 'anthropic', model: 'sonnet' }, { id: 'opus', runner: 'claude', provider: 'anthropic', model: 'opus' }, { id: 'terra', runner: 'codex', provider: 'openai', model: 'gpt-6.1-terra' }, { id: 'luna', runner: 'codex', provider: 'openai', model: 'gpt-6-luna' }], slots: { build: 'terra' } }
+
+test('the panel offers every registry model of Claude and Codex with the one the rules would run picked, and reading it writes nothing anywhere', () => withPanel({ task: { suggestedModel: 'small' } }, async (built) => {
+  const calls = built.world.calls.length
+  const view = await viewOf(built)
+  assert.deepEqual([view.id, view.size, view.runner, view.estimate], [1001, 'small', 'claude', null])
+  assert.deepEqual(view.providers.map((each) => [each.runner, each.label, each.problem]), [['claude', 'Claude', null], ['codex', 'Codex', null]])
+  // the size's model is offered though the registry has no entry for it
+  assert.deepEqual([of(view, 'claude').models.map((model) => model.value), of(view, 'claude').pick], [['sonnet', 'opus', 'haiku'], { value: 'haiku', source: 'size', notice: null }])
+  assert.match(of(view, 'codex').pick.notice!, /the registry has no Codex model of that size/)
+  assert.ok(of(view, 'codex').models.some((model) => model.value === of(view, 'codex').pick.value))
+  assert.deepEqual(built.world.calls.slice(calls).filter((call) => call.method !== 'GET'), [])
+  assert.deepEqual([built.world.tasks.get(1001)!.claimedBy, built.launch.children.length, built.estimates.runs.length], [null, 0, 0])
+}))
+
+test('every model the panel offers is one the start takes, and the one picked is what runs', () => withPanel({ task: { suggestedModel: 'small' } }, async (built) => {
+  const view = await viewOf(built)
+  const build = await startBuild(built.server, { runner: 'claude', model: of(view, 'claude').pick.value })
+  assert.deepEqual([build.model, build.modelSource], ['haiku', 'picked'])
+}))
+
+test('the panel opens on the provider of the build slot the owner set, and on the other when that one cannot run, whose reason it gives', async () => {
+  await withPanel({ config: { models: luna } }, async (built) => assert.equal((await viewOf(built)).runner, 'codex'))
+  await withPanel({ config: { models: luna }, runners: { codex: 'codex is signed out' } }, async (built) => {
+    const view = await viewOf(built)
+    assert.deepEqual([view.runner, of(view, 'codex').problem], ['claude', 'codex is signed out'])
+  })
+})
+
+test('the prompt says how to claim the task, names a branch that finds its way back, and carries the brief', () => withPanel({ task: { externalTicket: { system: 'jira', key: 'INV-7', url: null } } }, async (built) => {
+  const { prompt } = await viewOf(built)
+  for (const part of ['http://dispatch.example.test:4200/api/tasks/1001/claim', '/api/tasks/1001/release', '/api/tasks/1001/notes', 'An answer of 409', '$DISPATCH_TOKEN', '~/clone', '`feat/fuzzy-customer-search-dispatch-1001`', 'Nothing has been claimed', 'one draft pull request', 'Match customer names that are nearly right.', '- [ ] A near miss is found', 'INV-7', constraints]) assert.ok(prompt.includes(part), `${part} is not in\n${prompt}`)
+  // nothing of this machine's home or Pit View's own claim name
+  assert.ok(!prompt.includes(built.home))
+  assert.doesNotMatch(prompt, /"actor":"pit-view"/)
+}))
+
+test('an estimate runs one low-cost model once, picks the model on both providers, and is still there on the next read and after a restart', () => withPanel({ config: { models: luna } }, async (built) => {
+  built.estimates.answer = async () => ({ code: 0, stdout: 'large: it touches every invented part\n', stderr: '' })
+  const answer = await post(built.server, '/api/work/1001/estimate')
+  assert.equal(answer.status, 200, answer.body)
+  assert.deepEqual(built.estimates.runs.map((run) => run.runner), ['claude'])
+  assert.ok(built.estimates.runs[0]!.args.at(-1)!.includes('Match customer names that are nearly right.'))
+  const view = body<StartView>(answer)
+  assert.deepEqual([view.estimate!.size, view.estimate!.reason, view.estimate!.model, view.estimate!.changed], ['large', 'it touches every invented part', 'haiku', false])
+  assert.deepEqual(of(view, 'claude').pick, { value: 'opus', source: 'estimate', notice: null })
+  // Codex has no model of that size in this registry, so the rules' own stays and the panel says why
+  assert.deepEqual([of(view, 'codex').pick.value, of(view, 'codex').pick.source], ['terra', 'slot'])
+  assert.match(of(view, 'codex').pick.notice!, /no Codex model of the estimated size \(large: sol\)/)
+  assert.deepEqual(await viewOf(built), view)
+  await built.server.close()
+  await built.restart()
+  await built.server.work?.refresh()
+  assert.deepEqual((await viewOf(built)).estimate, view.estimate)
+  // nothing was claimed or started for it, and reading it ran nothing more
+  assert.deepEqual([built.world.tasks.get(1001)!.claimedBy, built.launch.children.length, built.estimates.runs.length], [null, 0, 1])
+}))
+
+test('an estimate says when the task has changed since, still picks its model, and a new one takes its place; ticking the checklist is no change', () => withPanel({}, async (built) => {
+  await post(built.server, '/api/work/1001/estimate')
+  const task = built.world.tasks.get(1001)!
+  task.checklist[0]!.checked = true
+  assert.equal((await viewOf(built)).estimate!.changed, false)
+  task.body = 'Match every invented name, however wrong.'
+  const stale = await viewOf(built)
+  assert.deepEqual([stale.estimate!.changed, of(stale, 'claude').pick.source], [true, 'estimate'])
+  built.estimates.answer = async () => ({ code: 0, stdout: 'medium: two files\n', stderr: '' })
+  const fresh = body<StartView>(await post(built.server, '/api/work/1001/estimate'))
+  assert.deepEqual([fresh.estimate!.size, fresh.estimate!.changed, of(fresh, 'claude').pick.value], ['medium', false, 'sonnet'])
+}))
+
+test('a task edited while its estimate runs shows the estimate as made before the change', () => withPanel({}, async (built) => {
+  built.estimates.answer = async () => {
+    built.world.tasks.get(1001)!.body = 'Rewritten meanwhile.'
+    return { code: 0, stdout: 'small: one file\n', stderr: '' }
+  }
+  assert.equal(body<StartView>(await post(built.server, '/api/work/1001/estimate')).estimate!.changed, true)
+}))
+
+test('two estimates of one item at once are one run, and Luna is asked while Claude cannot run', () => withPanel({ runners: { claude: 'claude is signed out' } }, async (built) => {
+  let answer: () => void = () => {}
+  const gate = new Promise<void>((resolve) => { answer = resolve })
+  built.estimates.answer = async () => {
+    await gate
+    return { code: 0, stdout: 'small: one file\n', stderr: '' }
+  }
+  const both = [post(built.server, '/api/work/1001/estimate'), post(built.server, '/api/work/1001/estimate')]
+  await waitFor(() => built.estimates.runs.length === 1)
+  // the second has arrived too, once a later request has been answered
+  await viewOf(built)
+  answer()
+  assert.deepEqual((await Promise.all(both)).map((each) => [each.status, body<StartView>(each).estimate!.model]), [[200, 'gpt-6-luna'], [200, 'gpt-6-luna']])
+  assert.deepEqual(built.estimates.runs.map((run) => run.runner), ['codex'])
+}))
+
+test('an estimate that fails or names no size keeps the earlier one and says why; with neither provider, no task, or no page token nothing runs', async () => {
+  await withPanel({}, async (built) => {
+    await post(built.server, '/api/work/1001/estimate')
+    for (const [result, why] of [[{ code: 1, stdout: '', stderr: 'usage limit reached' }, /ended with exit 1: usage limit reached\. Nothing was estimated/], [{ code: 0, stdout: 'Hard to say', stderr: '' }, /answered without naming a size/]] as const) {
+      built.estimates.answer = async () => result
+      const answer = await post(built.server, '/api/work/1001/estimate')
+      assert.equal(answer.status, 502)
+      assert.match(answer.body, why)
+    }
+    assert.equal((await viewOf(built)).estimate!.size, 'large')
+    const runs = built.estimates.runs.length
+    assert.equal((await post(built.server, '/api/work/4242/estimate')).status, 404)
+    assert.equal((await ask(built.server.port, 'GET', '/api/work/4242/start')).status, 404)
+    assert.equal((await ask(built.server.port, 'POST', '/api/work/1001/estimate', { Origin: built.server.url })).status, 403)
+    built.world.down = true
+    const unread = await ask(built.server.port, 'GET', '/api/work/1001/start', page(built.server))
+    assert.equal(unread.status, 502)
+    assert.doesNotMatch(unread.body, /Nothing was/)
+    assert.match((await post(built.server, '/api/work/1001/estimate')).body, /Nothing was estimated/)
+    assert.equal(built.estimates.runs.length, runs)
+  })
+  await withPanel({ runners: { claude: 'claude is signed out', codex: 'codex is not installed' } }, async (built) => {
+    const answer = await post(built.server, '/api/work/1001/estimate')
+    assert.equal(answer.status, 409)
+    assert.match(answer.body, /claude is signed out; codex is not installed\. Nothing was estimated/)
+    assert.equal(built.estimates.runs.length, 0)
+  })
+})
+
+test('a server that closes ends the estimate on its way and keeps nothing of it', () => withPanel({}, async (built) => {
+  let ended = false
+  built.estimates.answer = (_runner, signal) => new Promise((resolve) => {
+    signal!.addEventListener('abort', () => {
+      ended = true
+      resolve({ code: 0, stdout: 'epic: too late\n', stderr: '' })
+    })
+  })
+  const asked = post(built.server, '/api/work/1001/estimate').catch(() => null)
+  await waitFor(() => built.estimates.runs.length === 1)
+  await built.server.close()
+  await asked
+  assert.equal(ended, true)
+  await built.restart()
+  await built.server.work?.refresh()
+  assert.equal((await viewOf(built)).estimate, null)
+}))

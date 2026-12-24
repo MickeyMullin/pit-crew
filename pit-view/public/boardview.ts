@@ -2,7 +2,7 @@
 // what the Board shows (section 13 of DESIGN.md, The Board), as elements made from GET /api/work's answer: a lane for each stage group, one card per work item with the reason it is in its lane and one primary action, and the unlinked PRs below. Pure but for the elements: every control carries a data attribute that public/boardpage.ts acts on, and every string from Dispatch or GitHub is set as text, never as HTML
 import type { Lane } from '../src/board.ts'
 import type { WorkItemView, WorkList } from '../src/work.ts'
-import { startButtons } from './buildview.ts'
+import { startButton } from './buildview.ts'
 import type { StartState } from './buildview.ts'
 import { h } from './dom.ts'
 import { sessionLine } from './sessionline.ts'
@@ -73,7 +73,7 @@ export const boardCard = (item: WorkItemView, verify: VerifyForm | null, nowMs: 
     item.session == null ? null : sessionLine(item.session, nowMs),
     verify !== null && verify.id === item.id && item.action.kind === 'verify'
       ? verifyPanel(item, verify)
-      : h('div', { class: 'board-actions' }, item.action.kind === 'start' ? startButtons(item.id, start) : actionButton(item)))
+      : h('div', { class: 'board-actions' }, item.action.kind === 'start' ? startButton(item.id, start) : actionButton(item)))
 
 // what the page keeps between draws: the Verify open on a card, whether Done has been opened, and the build a card's Start was pressed for
 export type BoardState = { verify: VerifyForm | null, doneOpen: boolean, start?: StartState | null }
