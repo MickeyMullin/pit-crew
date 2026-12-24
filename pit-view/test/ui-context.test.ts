@@ -243,6 +243,33 @@ test('while Claude lacks update-pr, Update branch and Resolve conflicts name Cod
   assert.equal(text('context'), forkText)
 }, [], { updateCommandMissing: 'Invented reason' }))
 
+for (const open of ['action:update', 'action:resolveConflicts']) {
+  // the refusal comes from the row, so it holds with the preview read and with one that cannot be
+  for (const [when, current] of [['read', answerWith()], ['not readable', null]] as const) {
+    test(`while Claude lacks update-pr, ${open} held to Claude is refused with the reason and sends nothing, and Codex can be picked instead, with the preview ${when}`, () => withDrawer({ current }, { status: 200, body: { id: 9 } }, async ({ root, sent, key, text }) => {
+      press(key(open)!)
+      await settle()
+      const pick = (at: number): void => tick((root.querySelectorAll('input[name="drawer-provider"]') as unknown as FakeElement[])[at]!)
+      assert.equal(key('confirm-go')!.disabled, false)
+      pick(1)
+      assert.equal(text('refusal'), 'The invented reason.')
+      assert.equal(text('action-model'), 'None, since it cannot start now')
+      if (current !== null) assert.equal(text('context'), 'Cannot start now: the invented reason.')
+      assert.equal(key('confirm-go')!.disabled, true)
+      press(key('confirm-go')!)
+      await settle()
+      assert.equal(sent.length, 0)
+      pick(2)
+      assert.equal(text('refusal'), '')
+      assert.equal(text('action-model'), 'Codex · Codex default')
+      assert.equal(key('confirm-go')!.disabled, false)
+      press(key('confirm-go')!)
+      await settle()
+      assert.equal(sent[0]!.body!.runner, 'codex')
+    }, [], { updateCommandMissing: 'the invented reason' }))
+  }
+}
+
 test('Update branch held to a provider sends it, and a preview in which no provider can run refuses the start', async () => {
   await withDrawer({ current: answerWith() }, { status: 200, body: { id: 9 } }, async ({ root, sent, key }) => {
     press(key('action:update')!)

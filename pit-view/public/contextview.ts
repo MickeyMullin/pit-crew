@@ -2,7 +2,7 @@
 // what a Fix session, Update branch, or Resolve conflicts starts in (section 14 of DESIGN.md, The context rule), as pure functions of what GET /api/prs/{number}/context answers: the confirmation's Session line and its fresh box, the notice of a delivery that waits, and what each earlier run ran in. drawer.ts makes the elements. Nothing here reads the DOM or the clock
 import type { ContextAnswer } from '../src/contextroutes.ts'
 import type { AgentCell } from '../src/launcher.ts'
-import type { ContextPreviews } from '../src/context.ts'
+import type { ContextPreview, ContextPreviews } from '../src/context.ts'
 import { runnerLabels, sentence, tokenHeader } from './agent.ts'
 import type { RunRequest } from './agent.ts'
 import type { Confirm, DrawerModel } from './drawerview.ts'
@@ -35,9 +35,14 @@ const claudeMissing = (confirm: Confirm | null, cell: ProviderCell | null): stri
   return !followsContext(what) ? undefined : what === 'fix' ? cell.starts.find((option) => option.kind === 'fix')?.commandMissing : cell.updateCommandMissing
 }
 
-// the previews are read for the PR, not for one command, so they do not know when Claude lacks the command this confirmation starts. The start then passes Claude over, as one held to Codex does, and the preview shown is that one
-export const contextFor = (state: ContextState, confirm: Confirm | null, cell: ProviderCell | null): ContextState =>
-  state.state !== 'ready' || claudeMissing(confirm, cell) === undefined ? state : { state: 'ready', answer: { ...state.answer, ...state.answer.on.codex } }
+// the previews are read for the PR, not for one command, so they do not know when Claude lacks the command this confirmation starts. The start then passes Claude over, as one held to Codex does, and the preview shown is that one; a start held to Claude cannot start, and its preview says why
+export const contextFor = (state: ContextState, confirm: Confirm | null, cell: ProviderCell | null): ContextState => {
+  const missing = claudeMissing(confirm, cell)
+  if (state.state !== 'ready' || missing === undefined) return state
+  const refused: ContextPreview = { mode: 'none', runner: null, text: `Cannot start now: ${missing}.`, sessionKey: null, cwd: null, cwdWhy: null, passed: [] }
+  const { on } = state.answer
+  return { state: 'ready', answer: { ...state.answer, ...on.codex, on: { ...on, claude: { choice: refused, fresh: refused } } } }
+}
 
 // the runner and the model a start would run on, as the Model line names them: "Claude · Sonnet"
 const providerModel = (runner: ProviderPick, models: AgentCell['models']): string => `${runner === 'claude' ? 'Claude' : 'Codex'} · ${models[runner]}`
@@ -52,14 +57,15 @@ export const withProvider = (model: DrawerModel, state: ContextState, confirm: C
   const runner = provider ?? (preview !== null ? preview.runner : claudeGone === undefined ? null : 'codex')
   const label = runner === null ? 'Chosen when it starts' : runnerLabels[runner]
   const none = preview?.mode === 'none' ? preview.text : null
-  const text = runner !== null
-    ? providerModel(runner, cell.models)
-    : none !== null ? 'None, since it cannot start now' : `${providerModel('claude', cell.models)} or ${providerModel('codex', cell.models)}, whichever knows the PR`
-  const missing = provider === 'claude' ? claudeGone : undefined
+  // known from the row, so it holds before the preview is read too
+  const refusal = provider === 'claude' && claudeGone !== undefined ? sentence(claudeGone) : none
+  const text = refusal !== null
+    ? 'None, since it cannot start now'
+    : runner !== null ? providerModel(runner, cell.models) : `${providerModel('claude', cell.models)} or ${providerModel('codex', cell.models)}, whichever knows the PR`
   return {
     ...model,
-    confirm: model.confirm === null ? null : { ...model.confirm, runnerLabel: label, model: text, command: `${runner === 'codex' ? '$' : '/'}${model.confirm.command.slice(1)}`, refusal: confirm.type === 'start' && missing !== undefined ? sentence(missing) : none },
-    actionAsk: model.actionAsk === null ? null : { ...model.actionAsk, session: { runner: label, model: text }, canConfirm: model.actionAsk.canConfirm && none === null },
+    confirm: model.confirm === null ? null : { ...model.confirm, runnerLabel: label, model: text, command: `${runner === 'codex' ? '$' : '/'}${model.confirm.command.slice(1)}`, refusal },
+    actionAsk: model.actionAsk === null ? null : { ...model.actionAsk, session: { runner: label, model: text }, canConfirm: model.actionAsk.canConfirm && refusal === null, refusal },
   }
 }
 

@@ -134,6 +134,8 @@ export type ActionConfirmModel = {
   session: { runner: string, model: string } | null
   // false when no eligible reviewer exists, or an Update session cannot start because Claude's update-pr command is not installed, so the confirmation control must be disabled
   canConfirm: boolean
+  // why an Update session cannot start on the runner its confirmation holds it to, shown as a warning line (withProvider in contextview.ts sets it); null for every other
+  refusal: string | null
   // a plain line for an action that rewrites the branch, which gives the confirmation its caution treatment; null for the others
   caution: string | null
   // Close PR's comment box: its label, what it holds now, and the line under it; null for every other action
@@ -162,6 +164,7 @@ export const actionConfirmModel = (row: ConfirmRow, ask: ActionConfirm, people: 
       reviewer: '',
       session: null,
       canConfirm: true,
+      refusal: null,
       caution: null,
       comment: { label: 'Closing comment', text: ask.comment ?? '', detail: `Prefilled with the relevancy check's reason. What the box holds when you confirm is posted, at most ${maxCloseComment.toLocaleString('en-US')} characters.` },
       p3: null,
@@ -182,6 +185,7 @@ export const actionConfirmModel = (row: ConfirmRow, ask: ActionConfirm, people: 
       reviewer: '',
       session: newSession(row),
       canConfirm: true,
+      refusal: null,
       caution: [`${branch} starts at #${n}'s head, so until #${n} merges, the new PR's diff also includes #${n}'s commits.`, ...(row.p3 == null ? [] : [p3OmittedText(row.p3)].filter((text) => text !== null))].join(' '),
       comment: null,
       p3: { branch, base, findings: [...ask.findings ?? []] },
@@ -190,10 +194,10 @@ export const actionConfirmModel = (row: ConfirmRow, ask: ActionConfirm, people: 
     }
   }
   const model = otherConfirmModel(row, ask, people)
-  return { ...model, comment: null, p3: null }
+  return { ...model, refusal: null, comment: null, p3: null }
 }
 
-const otherConfirmModel = (row: ConfirmRow, ask: ActionConfirm, people: readonly PersonChoice[]): Omit<ActionConfirmModel, 'comment' | 'p3'> => {
+const otherConfirmModel = (row: ConfirmRow, ask: ActionConfirm, people: readonly PersonChoice[]): Omit<ActionConfirmModel, 'refusal' | 'comment' | 'p3'> => {
   const n = row.number
   const fallback = (branch: string, base: string): string => `If a rebase is not workable (someone else has commits on the branch, another PR is based on it, or it already holds a merge), it merges ${base} into ${branch} instead and pushes without force.`
   const rewrite = (branch: string, base: string): string => `A rebase rewrites the PR's own commits and replaces ${branch} on GitHub. Nothing on ${base} is rewritten.`

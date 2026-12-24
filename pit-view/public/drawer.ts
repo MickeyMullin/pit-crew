@@ -548,6 +548,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     picker?.setAttribute('aria-labelledby', 'drawer-reviewer-term')
     // an action that rewrites the branch gets the Fix session's caution treatment and a plain line about it
     const caution = ask.caution !== null
+    const actions = confirmActions(ask.confirm, caution ? 'caution' : 'primary', () => void doAction())
+    if (ask.refusal !== null) actions.querySelector(focusKeySelector('confirm-go'))?.setAttribute('aria-describedby', 'drawer-error drawer-confirm-refusal')
     return h('div', {
       class: caution ? 'confirm confirm-caution' : 'confirm',
       role: 'group',
@@ -560,8 +562,9 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       h('p', { class: 'confirm-title' }, ask.title),
       list,
       caution ? h('p', { id: 'drawer-confirm-caution', class: 'confirm-caution-line' }, ask.caution) : null,
+      ask.refusal === null ? null : h('p', { id: 'drawer-confirm-refusal', class: 'confirm-sources warn-text', 'data-confirm': 'refusal' }, ask.refusal),
       errorLine(),
-      confirmActions(ask.confirm, caution ? 'caution' : 'primary', () => void doAction()))
+      actions)
   }
 
   // a start's confirmation keeps the start settled against the options as they are now (settledStart): a pick the start stopped offering, and a runner only that pick gave, are dropped from what it holds, so the radios, the model select, and a later pick or runner change all start from what Start sends, and a pick offered again later is not taken back silently. It is replaced only when the settled start differs, while no request is on its way
@@ -767,6 +770,8 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
     const from = confirmFrom
     // the reviewer shown is the one sent: a stale choice falls back to the first listed
     const ask = current()?.actionAsk
+    // an action its confirmation refuses is never sent, whatever reached its button
+    if (ask?.canConfirm === false) return
     const sent = { ...asked, reviewer: asked.action === 'requestReview' ? ask?.reviewer ?? '' : '' }
     if (asked.action === 'requestReview' && sent.reviewer === '') return
     busy = true
