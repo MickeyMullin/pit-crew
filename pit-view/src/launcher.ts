@@ -4603,8 +4603,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     const conducted = unproved === undefined && store.schema === null && store.recordsModels && started?.command === 'review-pr' && started.args !== undefined && isTandemRun(started.args) ? await conductedModels(entry) : null
     if (unproved === undefined && store.schema === null && started?.command === 'review-pr' && started.args !== undefined && isTandemRun(started.args)) advisories.push(...await conductedAdvisories(entry))
     if (conducted !== null) {
-      const requestText = await ownText(join(entry.dir, 'request.json'))
-      const requestRecord = requestText === null ? null : JSON.parse(requestText) as Record<string, unknown>
+      // a request.json that holds no record is left as it is, and the row alone takes the outcomes
+      const requestRecord = await readRequest(entry.dir)
       if (requestRecord !== null) await writeRequest(entry.id, entry.dir, { ...requestRecord, models: conducted })
     }
     // from when a scheduled run's outcome is recorded as done or stopped, its resume command names the clone, whether or not its worktree then goes
@@ -5019,16 +5019,29 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
     }, (id) => tildePath(join(runsDir, String(id)), home))
   }
 
-  // request.json written whole once its process exists, through a temp file and a rename, so a link the child put at its name is replaced and never written through: a write refused, at once or later, is logged and answered with false rather than thrown, since nothing may throw while a process is not yet watched
-  const writeRequest = (id: number, dir: string, contents: Record<string, unknown>): Promise<boolean> => {
+  // the one way request.json is written, before the spawn and after it: whole, through a temp file and a rename, so a reader sees the old file or the new one and never an empty or partial one, and a link the child put at its name is replaced and never written through. A write refused, at once or later, is logged and answered with false rather than thrown, since nothing may throw while a process is not yet watched; onRefused is handed the error, for the write before the spawn, whose refusal fails the start
+  const writeRequest = (id: number, dir: string, contents: Record<string, unknown>, onRefused: (error: unknown) => void = () => {}): Promise<boolean> => {
     const refused = (error: unknown): boolean => {
-      log(`${noun} ${id}: cannot update request.json: ${messageOf(error)}`)
+      log(`${noun} ${id}: cannot write request.json: ${messageOf(error)}`)
+      onRefused(error)
       return false
     }
     try {
       return fs.writeOwn(join(dir, 'request.json'), `${JSON.stringify(contents, null, 2)}\n`).then(() => true, refused)
     } catch (error) {
       return Promise.resolve(refused(error))
+    }
+  }
+
+  // the one way request.json is read back: null when it is missing, a link, unreadable, empty, or not one JSON object, so no reader throws over a file the child, or a crash, left broken
+  const readRequest = async (dir: string): Promise<Record<string, unknown> | null> => {
+    const text = await ownText(join(dir, 'request.json'))
+    if (text === null) return null
+    try {
+      const value: unknown = JSON.parse(text)
+      return isObject(value) ? value : null
+    } catch {
+      return null
     }
   }
 
@@ -5305,7 +5318,11 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
         if (planned !== null) await fs.writeFile(join(dir, 'plan.json'), `${JSON.stringify(planned.plan, null, 2)}\n`)
         // a single review checks its findings list with Pit View before any post, through this script (section 8 of DESIGN.md, Structured findings, The check before a single run posts); a review in tandem's parts never post their own text
         if (planned === null && run.command === 'review-pr') await fs.writeFile(join(dir, findingsCheckScript), findingsCheckScriptText(process.execPath, dir))
-        await fs.writeFile(join(dir, 'request.json'), `${JSON.stringify({ ...record, pid: null, pidStartedAt: null }, null, 2)}\n`)
+        let refusal: unknown = null
+        const written = await writeRequest(run.id, dir, { ...record, pid: null, pidStartedAt: null }, (error) => {
+          refusal = error
+        })
+        if (!written) throw refusal
       } while (fileTextOf(textNow()) !== fileTextOf(extra))
       // a review in tandem with a hermes reviewer, fallback, or consolidator clears their files with the keys read now as well, as a hermes run does
       if (tandemHermes) {
@@ -5750,12 +5767,8 @@ const createEngine = <T extends Session>(options: LauncherOptions<T>, store: Ses
       if (closed) return
       if (live.has(run.id)) continue
       const dir = expandHome(run.dir, home)
-      let request: RequestFile = {}
-      try {
-        request = JSON.parse(await ownText(join(dir, 'request.json')) ?? '{}') as RequestFile
-      } catch {
-        request = {}
-      }
+      // a request.json that holds no record says nothing, and the row alone is gone by
+      const request: RequestFile = await readRequest(dir) ?? {}
       // the pid and its start time are each written to both request.json and the row from the same values, and either write may have been refused, so each is taken from whichever record kept it; two records that kept different values cannot both describe the run's process, and neither is trusted
       const pids = new Set([request.pid, run.pid].filter((value) => typeof value === 'number'))
       const startTimes = new Set([request.pidStartedAt, run.pidStartedAt].filter((value) => typeof value === 'string'))

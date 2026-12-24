@@ -43,6 +43,10 @@ const gatedFs = (gates: Map<string, Gate>): Partial<LauncherFs> => ({
     await passGate(gates, basename(path))
     await systemFs.writeFile(path, text)
   },
+  writeOwn: async (path, text) => {
+    await passGate(gates, basename(path))
+    await systemFs.writeOwn(path, text)
+  },
 })
 
 const setup = async (config: Partial<Config> = {}): Promise<Harness> => {
