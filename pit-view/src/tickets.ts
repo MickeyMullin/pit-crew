@@ -1,7 +1,7 @@
 // src/tickets.ts
 // the Tickets tab's data (section 16 of DESIGN.md, The Tickets tab): the stored tickets, whether each is the viewer's, the person in Settings its assignee is, the PRs and work items each has, and the three mismatches flagged on it. Pure: the stored tickets, the work items, the PRs, and who the viewer is are all arguments, and nothing here writes anywhere, Jira least of all
 import type { Config } from './config.ts'
-import { personView } from './derive.ts'
+import { keyInUrl, personView } from './derive.ts'
 import type { PersonView } from './derive.ts'
 import type { StoredTicket } from './intake.ts'
 import type { JiraReadRecord, JiraState } from './jira.ts'
@@ -143,11 +143,11 @@ export const webUrl = (value: string | null): string | null => {
 export const ticketLinkOf = (key: string, stored: string | null, site: string | null, systems: readonly { baseUrl: string, linkTemplate: string }[], repo = ''): string | null => {
   const own = webUrl(stored)
   if (own !== null) return own
-  if (site !== null) return webUrl(`${site}/browse/${key}`)
+  if (site !== null) return webUrl(`${site}/browse/${keyInUrl(key)}`)
   for (const system of systems) {
     const baseUrl = system.baseUrl.replace(/\/+$/, '')
     if (system.linkTemplate === '' || (system.linkTemplate.includes('{baseUrl}') && baseUrl === '')) continue
-    const filled = system.linkTemplate.replace(/\{(baseUrl|key|repo|n)\}/g, (_, name: string) => name === 'baseUrl' ? baseUrl : name === 'key' ? key : name === 'repo' ? repo : /(\d+)$/.exec(key)?.[1] ?? '')
+    const filled = system.linkTemplate.replace(/\{(baseUrl|key|repo|n)\}/g, (_, name: string) => name === 'baseUrl' ? baseUrl : name === 'key' ? keyInUrl(key) : name === 'repo' ? repo : /(\d+)$/.exec(key)?.[1] ?? '')
     const url = webUrl(filled)
     if (url !== null) return url
   }

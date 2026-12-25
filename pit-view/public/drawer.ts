@@ -1349,6 +1349,16 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
               h('span', { class: 'drawer-step-state' }, step.text)))),
         },
       ]
+      if (running.lanes.length > 0) parts.push({
+        key: 'lanes',
+        sig: JSON.stringify(running.lanes),
+        build: () => h('ul', { class: 'drawer-lanes', 'aria-label': 'Reviewers' },
+          running.lanes.map((lane) => h('li', { class: 'drawer-lane', 'data-part': lane.part, 'data-state': lane.state },
+            h('span', { class: 'drawer-step-mark', 'aria-hidden': 'true' }, lane.glyph),
+            h('span', { class: 'drawer-step-label' }, lane.label),
+            h('span', { class: 'drawer-step-state' }, lane.text),
+            lane.note === null ? null : h('span', { class: 'drawer-lane-note' }, lane.note)))),
+      })
       if (running.note !== null) {
         const note = running.note
         parts.push({

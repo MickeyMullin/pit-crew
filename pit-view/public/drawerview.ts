@@ -10,7 +10,7 @@ import type { ReportEntry } from '../src/reportlist.ts'
 import { actionConfirmModel, actionOffers, p3Model } from './actionsview.ts'
 import type { ActionConfirm, ActionConfirmModel, ActionKind, ActionOffer, P3Model, PersonChoice } from './actionsview.ts'
 import { commandLine, doneTone, postedForms, roleOutcomeWords, runnerLabels, sentence, stepTitle, unpostedWords } from './agent.ts'
-import type { AgentCell, AgentResult, ClearMarkOffer, DoneTone, FixPromptAsk, PostForm, SecondaryAsk, RunnerModels, RunnerName, RunView, StartKind, StartOption, StepSlot, StoredOffer } from './agent.ts'
+import type { AgentCell, AgentResult, ClearMarkOffer, DoneTone, FixPromptAsk, PostForm, SecondaryAsk, RunnerModels, RunnerName, ReviewPart, RunView, StartKind, StartOption, StepSlot, StoredOffer } from './agent.ts'
 import type { RunRunner } from '../src/config.ts'
 import type { ModelPick, StartChoices } from '../src/launcher.ts'
 import { formatCached, shortSha } from './format.ts'
@@ -582,6 +582,24 @@ export const stepModels = (steps: readonly StepSlot[], command: string | null = 
     return { step: name, label: stepTitle(command, name), state, glyph: glyphs[state], text: stateWords[state], at: slot?.at ?? null }
   })
 
+// one reviewer's lane under the bar while a review in tandem runs
+export type LaneModel = { part: ReviewPart, label: string, state: StepSlot['state'], glyph: string, text: string, note: string | null }
+
+const laneLabels: Readonly<Record<ReviewPart, string>> = { primary: 'Primary reviewer', secondary: 'Secondary reviewer' }
+// a reviewer's states in its own words: skipped is a reviewer that ended with no draft
+const laneWords: Readonly<Record<StepSlot['state'], string>> = { pending: 'pending', started: 'reviewing', done: 'done', skipped: 'missing' }
+
+// both lanes, primary first, once any line of the run has named a part, so one whose reviewer has said nothing yet reads as pending; none for a run whose lines name no part
+export const laneModels = (steps: readonly StepSlot[]): LaneModel[] => {
+  const lanes = steps.find((slot) => slot.step === 'review')?.lanes ?? []
+  if (lanes.length === 0) return []
+  return (['primary', 'secondary'] as const).map((part) => {
+    const lane = lanes.find((candidate) => candidate.part === part)
+    const state = lane?.state ?? 'pending'
+    return { part, label: laneLabels[part], state, glyph: glyphs[state], text: laneWords[state], note: lane?.note ?? null }
+  })
+}
+
 // "Resolve base: done. Review: started. ..." for the list's accessible name
 export const stepsName = (models: readonly StepModel[]): string =>
   `Progress. ${models.map((model) => `${model.label}: ${model.text}`).join('. ')}`
@@ -614,6 +632,8 @@ export type RunningModel = {
   sha: string
   steps: StepModel[]
   stepsName: string
+  // the two reviewers of a review in tandem whose lines name them; empty for any other run
+  lanes: LaneModel[]
   note: { label: string, note: string } | null
   // the run's warnings about Pit View's OpenRouter key, each a sentence; none for a run that has none
   keyWarnings: string[]
@@ -636,6 +656,7 @@ export const runningModel = (row: Pick<OpenRow, 'headOid'>, cell: AgentCell): Ru
     sha,
     steps,
     stepsName: stepsName(steps),
+    lanes: laneModels(cell.steps),
     note: newestNote(cell.steps, cell.command),
     keyWarnings: keyWarningLines(cell.keyWarnings),
     extra: extraLines(cell.extraInstructions),

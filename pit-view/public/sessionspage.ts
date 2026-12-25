@@ -97,6 +97,10 @@ const keepAddress = (): void => {
   if (address !== `${window.location.pathname}${window.location.search}`) window.history.replaceState(null, '', address)
 }
 
+// the held list to cut the page from: the one on screen, so Previous, Next, and a new size neither repeat nor skip a row when a session has become active since. A changed filter begins a new list, and so does the timed read of page 1, which is how new activity comes in; past page 1 the timed read keeps the rows where they are
+const listFor = (timed: boolean): string => answer === null || outdated || (timed && wanted === 1) ? '' : answer.list
+
+// announce is false for the timed read and the first one, which nobody pressed anything for
 const reload = async (announce = false): Promise<void> => {
   const latest = reads.begin()
   keepAddress()
@@ -106,10 +110,11 @@ const reload = async (announce = false): Promise<void> => {
     draw()
     return
   }
-  const route = sessionsRoute(filter, wanted, pager.size())
+  const held = listFor(!announce)
+  const route = sessionsRoute(filter, wanted, pager.size(), held)
   const [sessions, items] = await Promise.all([getJson<SessionListPage>(route), readWorkList()])
   // a filter changed since is about to be read for itself, and an answer to the one before it would undo the first page it starts from
-  if (!latest() || sessionsRoute(filter, wanted, pager.size()) !== route) return
+  if (!latest() || sessionsRoute(filter, wanted, pager.size(), held) !== route) return
   if (sessions.ok && Array.isArray(sessions.value?.sessions)) {
     answer = sessions.value
     outdated = false

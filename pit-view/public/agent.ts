@@ -3,12 +3,12 @@
 // the per-start token, how a refusal reads, and what changes are announced; pure, with every
 // clock reading passed in. The drawer's own words are in drawerview.ts
 import type { RunnerName, RunRunner } from '../src/config.ts'
-import type { AgentCell, AgentResult, ClearMarkOffer, PostForm, RunnerModels, RunView, StartKind, StartOption, StepSlot, StoredOffer, SweepOffer } from '../src/launcher.ts'
+import type { AgentCell, AgentResult, ClearMarkOffer, PostForm, ReviewPart, RunnerModels, RunView, StartKind, StartOption, StepSlot, StoredOffer, SweepOffer } from '../src/launcher.ts'
 import type { OpenRow } from '../src/derive.ts'
 import { mergeAuthorOfRow, mergeOfferedTo } from './mergeoffer.ts'
 import { formatDuration, formatSince } from './format.ts'
 
-export type { AgentCell, AgentResult, ClearMarkOffer, PostForm, RunnerModels, RunnerName, RunView, StartKind, StartOption, StepSlot, StoredOffer, SweepOffer }
+export type { AgentCell, AgentResult, ClearMarkOffer, PostForm, ReviewPart, RunnerModels, RunnerName, RunView, StartKind, StartOption, StepSlot, StoredOffer, SweepOffer }
 
 export const runnerNames: readonly RunnerName[] = ['claude', 'codex']
 

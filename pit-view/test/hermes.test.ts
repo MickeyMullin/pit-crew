@@ -13,6 +13,7 @@ import { commandRunner, createGh } from '../src/github.ts'
 import {
   childEnv, claudeInvocation, codexInvocation, createLauncher, createReviewLine, createSweepLauncher, emptyStream, foldStream, hermesInvocation, hermesMaxTurns, LaunchError,
   procsFrom, runners, runView, systemFs, systemSpawn,
+  emptySteps, foldSteps,
 } from '../src/launcher.ts'
 import type { LauncherFs, LauncherOptions, LaunchSpec, StartRequest } from '../src/launcher.ts'
 import { runnerLabels } from '../public/agent.ts'
@@ -890,6 +891,26 @@ test('a key a hermes child writes into a step note reaches no row, steps column,
     assert.match(JSON.stringify(final.steps), /checking with \[key\] and \[key\]/)
     holdsNoPiece(JSON.stringify([final, h.cache.getRun(run.id), runView(final), h.logs]), 'the row, the steps, the drawer, or the log')
     holdsNoPiece(await readFile(join(h.runDir(run), 'events.jsonl'), 'utf8'), 'the stored events.jsonl')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a key stored in a reviewer\'s lane note is cleared from the row when the hermes run settles, as one in the step\'s own note is', async () => {
+  const h = await setup()
+  try {
+    await h.mode('sessionkeywait')
+    const run = await h.launcher.start(request)
+    const at = '2026-10-28T14:00:00Z'
+    h.cache.updateRun(run.id, { steps: foldSteps(emptySteps(), [
+      { at, step: 'review', state: 'started', note: `step ${fakeKey}` },
+      { at, step: 'review', state: 'started', note: `lane ${fakeKey}`, part: 'secondary' },
+    ]) })
+    await writeFile(join(h.home, 'go.txt'), 'go')
+    const final = await h.launcher.settled(run.id)
+    const slot = final.steps?.find((one) => one.step === 'review')
+    assert.deepEqual([slot?.note, slot?.lanes?.map((lane) => lane.note)], ['step [key]', ['lane [key]']])
+    holdsNoPiece(JSON.stringify(h.cache.getRun(run.id)), 'the stored row')
   } finally {
     await h.cleanup()
   }

@@ -130,15 +130,16 @@ test('Retry Reviewer 2 says what it does, and its click sends the PR\'s review i
 })
 
 // the status check's one line as the conductor writes it into the run's events.jsonl, read back by the launcher's own parser and fold, the cell built by the server's agentCell from a running review in tandem with those steps, and the Running card drawn by the real drawer
-test('a running review in tandem whose events carry a status check shows its one line on the drawer\'s run line', async () => {
+test('a running review in tandem draws a lane for each reviewer, with its state in words and its own note, beside the step\'s note', async () => {
   const lines = [
     { at: '2026-10-28T14:00:00Z', step: 'resolveBase', state: 'started', note: null },
     { at: '2026-10-28T14:00:00Z', step: 'resolveBase', state: 'done', note: `pinned ${head.slice(0, 7)}` },
     { at: '2026-10-28T14:00:01Z', step: 'review', state: 'started', note: '2 reviewers' },
-    { at: '2026-10-28T14:06:00Z', step: 'review', state: 'started', note: 'Reviewer 2 stalled; status check: working: reading the diff' },
+    { at: '2026-10-28T14:06:00Z', step: 'review', state: 'started', note: 'Reviewer 2 stalled; status check: working: reading the diff', part: 'secondary' },
+    { at: '2026-10-28T14:07:00Z', step: 'review', state: 'done', note: 'Reviewer 1: draft written', part: 'primary' },
   ].map((line) => JSON.stringify(line))
   const events = lines.map(parseStepEvent).filter((event): event is StepEvent => event !== null)
-  assert.equal(events.length, 4)
+  assert.equal(events.length, 5)
   const cache = openCache({ path: ':memory:', clock: fakeTime('2026-10-28T14:00:00Z').clock })
   let run: Run
   try {
@@ -155,6 +156,13 @@ test('a running review in tandem whose events carry a status check shows its one
   const cellFor = async (): Promise<AgentCell> => agentCell(await prOf(113), config, running, undefined) as unknown as AgentCell
   await withDrawer(undefined, async (root) => {
     const notes = root.querySelectorAll('.drawer-run-note').map((element) => element.textContent)
-    assert.deepEqual(notes, ['Review: Reviewer 2 stalled; status check: working: reading the diff'])
+    assert.deepEqual(notes, ['Review: 2 reviewers'])
+    const lanes = root.querySelectorAll('.drawer-lane')
+    assert.deepEqual(lanes.map((lane) => [lane.getAttribute('data-part'), lane.getAttribute('data-state'), lane.textContent]), [
+      ['primary', 'done', '✓Primary reviewerdoneReviewer 1: draft written'],
+      ['secondary', 'started', '◐Secondary reviewerreviewingReviewer 2 stalled; status check: working: reading the diff'],
+    ])
+    // the Review step itself is still under way
+    assert.equal(root.querySelectorAll('.drawer-step')[1]?.getAttribute('data-state'), 'started')
   }, cellFor)
 })

@@ -21,6 +21,14 @@ export const fixReportPattern = /^FIX-\d+\.md$/
 export const fixCiReportName = (number: number): string => `FIX-CI-${number}.md`
 export const fixCiReportPattern = /^FIX-CI-\d+\.md$/
 
+// review-stack's report, one per stack, named for the PR number of the stack's top layer
+export const stackReportPattern = /^STACK-\d+\.md$/
+// the top layer a stack report's file name stands for, or null for any other name
+export const stackTopOf = (name: string | null): number | null => {
+  const top = /^STACK-([1-9]\d*)\.md$/.exec(name ?? '')?.[1]
+  return top === undefined ? null : Number(top)
+}
+
 // the review commands' branch rule: anything not alphanumeric, - or _ becomes -, runs collapsed
 export const branchReportName = (branch: string): string => `${branch.replace(/[^A-Za-z0-9_-]/g, '-').replace(/-{2,}/g, '-')}.md`
 
@@ -43,6 +51,12 @@ export const parseReviewedBranch = (lines: readonly string[]): string | null => 
   if (line === undefined) return null
   const rest = line.slice(line.indexOf('Reviewed commit:') + 'Reviewed commit:'.length)
   return /`([^`]+)`\s*@/.exec(rest)?.[1] ?? null
+}
+
+// review-stack's first line: Reviewed stack: `<stack number>` — `<top branch>` @ `<short tip SHA>` (<N> layers, ...)
+export const parseReviewedStack = (lines: readonly string[]): string | null => {
+  const line = lines.find((text) => /^\s*(?:[*_>#-]+\s*)?Reviewed stack:/.test(text))
+  return line === undefined ? null : /@\s*`([0-9a-f]{4,40})`/i.exec(line)?.[1]?.toLowerCase() ?? null
 }
 
 // reads at most the first 20 lines and closes the file
@@ -79,14 +93,15 @@ export type ReportVerdict = 'changesRequested' | 'clean'
 
 export type ReportListing = {
   name: string
+  // the PR it is listed for: the one its name gives, which for a stack's report is the top layer, or the layer it was asked for
   number: number
-  // a review's report (PR-<n>.md and its drafts), or fix-pr's (FIX-<n>.md) or fix-ci's (FIX-CI-<n>.md), both of which are a fix's
+  // a review's report (PR-<n>.md and its drafts, and a stack's STACK-<top>.md), or fix-pr's (FIX-<n>.md) or fix-ci's (FIX-CI-<n>.md), both of which are a fix's
   kind: 'review' | 'fix'
   // a tandem draft's suffix, the reviewer's id: codex in PR-101-codex.md; null for a final report
   draft: string | null
   // with its milliseconds, cut as the stored reports' times are, so the two compare as text
   modifiedAt: string
-  // as the report writes it (short): a review's `Reviewed commit:` SHA, a fix's head from its `PR:`
+  // as the report writes it (short): a review's `Reviewed commit:` SHA, a stack review's tip from its `Reviewed stack:` line, a fix's head from its `PR:`
   // line; null when it has none
   sha: string | null
   // null for a fix report
@@ -122,11 +137,13 @@ export const parseVerdict = (text: string): ReportVerdict | null => {
   return null
 }
 
-// the PR and the draft's suffix a report's file name stands for: PR-<n>.md, PR-<n>-<suffix>.md, FIX-<n>.md, and FIX-CI-<n>.md; PR-1010.md is not PR 101's. Only a name the report endpoint would accept, so every listed report can be opened
+// the PR and the draft's suffix a report's file name stands for: PR-<n>.md, PR-<n>-<suffix>.md, FIX-<n>.md, FIX-CI-<n>.md, and STACK-<top>.md; PR-1010.md is not PR 101's. Only a name the report endpoint would accept, so every listed report can be opened
 const partsOf = (name: string): Pick<ReportListing, 'number' | 'kind' | 'draft'> | null => {
   if (!isReportName(name)) return null
   const fix = /^FIX-(?:CI-)?([1-9]\d*)\.md$/.exec(name)
   if (fix !== null) return { number: Number(fix[1]), kind: 'fix', draft: null }
+  const top = stackTopOf(name)
+  if (top !== null) return { number: top, kind: 'review', draft: null }
   const review = /^PR-([1-9]\d*)(?:-(.+))?\.md$/.exec(name)
   return review === null ? null : { number: Number(review[1]), kind: 'review', draft: review[2] ?? null }
 }
@@ -137,7 +154,7 @@ type FileFacts = Pick<ReportListing, 'sha' | 'verdict' | 'hash'>
 const readsAtOnce = 24
 
 // a file's first bytes, whole when it is no larger; a multi-byte character cut at the end shows as a replacement
-const readFacts = async (path: string, kind: ReportListing['kind'], size: number): Promise<FileFacts> => {
+const readFacts = async (path: string, name: string, kind: ReportListing['kind'], size: number): Promise<FileFacts> => {
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
   try {
     const whole = size <= hashedReportBytes
@@ -146,7 +163,7 @@ const readFacts = async (path: string, kind: ReportListing['kind'], size: number
     const text = buffer.subarray(0, bytesRead).toString('utf8')
     const head = text.split('\n').slice(0, headLines)
     return {
-      sha: kind === 'fix' ? parseFixHead(head) : parseReviewedCommit(head),
+      sha: kind === 'fix' ? parseFixHead(head) : stackTopOf(name) === null ? parseReviewedCommit(head) : parseReviewedStack(head),
       verdict: kind === 'fix' ? null : parseVerdict(text.slice(0, verdictBytes)),
       hash: whole ? reportHash(text) : null,
     }
@@ -157,8 +174,8 @@ const readFacts = async (path: string, kind: ReportListing['kind'], size: number
 
 // the reports folder as the viewer lists it. A file's facts are kept while its size and modified time are unchanged, so a page that asks again every half minute reads only what changed
 export type ReportFolder = {
-  // the report files directly in dir, newest first, every PR's or one's; a missing folder has none, and one that cannot be listed throws. Only regular files are listed, so a symlink never leads out of it. A file that cannot be read is listed with no commit, verdict, or hash, so it is never silently left out
-  list: (dir: string, number?: number) => Promise<ReportListing[]>
+  // the report files directly in dir, newest first, every PR's or one's. A stack's report is one PR's only when stackTop, the top layer of that PR's stack, names it, and it is then listed for that PR, whichever layer it is; a missing folder has none, and one that cannot be listed throws. Only regular files are listed, so a symlink never leads out of it. A file that cannot be read is listed with no commit, verdict, or hash, so it is never silently left out
+  list: (dir: string, number?: number, stackTop?: number | null) => Promise<ReportListing[]>
 }
 
 export const openReportFolder = (): ReportFolder => {
@@ -175,7 +192,7 @@ export const openReportFolder = (): ReportFolder => {
       let facts = held !== undefined && held.size === size && held.mtimeMs === mtimeMs ? held.facts : null
       if (facts === null) {
         try {
-          facts = await readFacts(path, parts.kind, size)
+          facts = await readFacts(path, name, parts.kind, size)
           if (folder === dir) known.set(name, { size, mtimeMs, facts })
         } catch (error) {
           if (absent(error)) return null
@@ -191,23 +208,30 @@ export const openReportFolder = (): ReportFolder => {
   }
 
   return {
-    list: async (dir, number) => {
+    list: async (dir, number, stackTop = null) => {
       if (folder !== dir) {
         folder = dir
         known = new Map()
       }
       const files = await listReports(dir)
       for (const name of known.keys()) if (folder === dir && !files.has(name)) known.delete(name)
-      const names = [...files].filter((name) => number === undefined ? partsOf(name) !== null : partsOf(name)?.number === number)
+      const wanted = (name: string): boolean => {
+        const parts = partsOf(name)
+        if (parts === null) return false
+        if (number === undefined) return true
+        const top = stackTopOf(name)
+        return top === null ? parts.number === number : top === stackTop
+      }
+      const names = [...files].filter(wanted)
       const listed: (ReportListing | null)[] = []
       for (let at = 0; at < names.length; at += readsAtOnce) listed.push(...await Promise.all(names.slice(at, at + readsAtOnce).map((name) => listOne(dir, name))))
-      return listed.filter((entry) => entry !== null).sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt) || a.name.localeCompare(b.name))
+      return listed.filter((entry) => entry !== null).map((entry) => number === undefined ? entry : { ...entry, number }).sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt) || a.name.localeCompare(b.name))
     },
   }
 }
 
 export const reportNamePattern = /^PR-\d+[A-Za-z0-9._-]*\.md$/
-export const isReportName = (name: string): boolean => (reportNamePattern.test(name) || fixReportPattern.test(name) || fixCiReportPattern.test(name)) && !name.includes('..')
+export const isReportName = (name: string): boolean => [reportNamePattern, fixReportPattern, fixCiReportPattern, stackReportPattern].some((pattern) => pattern.test(name)) && !name.includes('..')
 export const maxReportBytes = 1024 * 1024
 
 export type ReportReadErrorCode = 'badName' | 'notFound' | 'tooLarge' | 'changed'
@@ -249,7 +273,7 @@ const absent = (error: unknown): boolean => ['ENOENT', 'ENOTDIR', 'ELOOP'].inclu
 // second read. A read that saw a change is retried after a short pause, a fresh one after the file has had
 // time to settle, and after reportReadAttempts reads the file is refused as changed
 export const readReport = async (dir: string, name: string, limit = maxReportBytes, seams: ReportReadSeams = {}): Promise<ReportFile> => {
-  if (!isReportName(name)) throw new ReportReadError('badName', 'a report is named like PR-101.md, FIX-101.md, or FIX-CI-101.md')
+  if (!isReportName(name)) throw new ReportReadError('badName', 'a report is named like PR-101.md, FIX-101.md, FIX-CI-101.md, or STACK-101.md')
   let root: string
   let path: string
   try {

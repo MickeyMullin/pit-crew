@@ -120,6 +120,10 @@ test('a ticket links to its own url, else to the Jira reader\'s site, else throu
   assert.equal(ticketLinkOf('ORB-1', 'javascript:alert(1)', null, systems), 'https://tickets.example.test/browse/ORB-1')
   assert.equal(ticketLinkOf('ORB-1', null, null, [systems[0]!]), null)
   assert.equal(ticketLinkOf('ORB-12', null, null, [{ baseUrl: '', linkTemplate: 'https://github.com/{repo}/issues/{n}' }], 'octo-example/orbit'), 'https://github.com/octo-example/orbit/issues/12')
+  // a key is one part of the address, whatever it holds
+  assert.equal(ticketLinkOf('ABC-12#part', null, null, systems), 'https://tickets.example.test/browse/ABC-12%23part')
+  assert.equal(ticketLinkOf('ABC-12/3?A&B', null, 'https://site.example.test', systems), 'https://site.example.test/browse/ABC-12%2F3%3FA%26B')
+  assert.equal(ticketLinkOf('\ud800-1', null, null, systems), 'https://tickets.example.test/browse/%EF%BF%BD-1')
   // ticketRows gives each row its link
   const rows = ticketRows({ ...world, tickets: [ticket('ORB-1', { url: null })], linkSystems: systems })
   assert.equal(rows[0]?.link, 'https://tickets.example.test/browse/ORB-1')

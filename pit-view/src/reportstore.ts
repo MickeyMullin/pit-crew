@@ -15,7 +15,7 @@ import type { FixResult, NotPostedReason, Posted, ReviewResult } from './launche
 import type { RecordedRole, RunModels } from './models.ts'
 import { conductorSchema, verdictOf } from './tandem.ts'
 import type { ConductorRecord, ConsolidationRecord, GateFacts } from './tandem.ts'
-import { branchReportName, isReportName, parseFixHead, parseReviewedBranch, parseReviewedCommit, parseVerdict, reportHash } from './reports.ts'
+import { branchReportName, isReportName, parseFixHead, parseReviewedBranch, parseReviewedCommit, parseVerdict, reportHash, stackReportPattern } from './reports.ts'
 import { addDays, day, instantAt, localDateOf, weekdayOf } from './time.ts'
 
 export { reportRetentionDays }
@@ -527,7 +527,7 @@ export const openReportStore = ({ db, clock, home, currentRun = () => null, log 
     const byBranch = new Map<string, { number: number, headRef: string }[]>()
     for (const own of context.ownBranches ?? []) {
       const name = branchReportName(own.headRef)
-      if (nameOf(name) === null) byBranch.set(name, [...byBranch.get(name) ?? [], own])
+      if (nameOf(name) === null && !stackReportPattern.test(name)) byBranch.set(name, [...byBranch.get(name) ?? [], own])
     }
     for (const name of names) {
       const named = nameOf(name)

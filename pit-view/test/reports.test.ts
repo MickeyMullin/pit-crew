@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { appendFile, mkdir, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { branchReportName, isReportName, listReports, openReportFolder, parseFixHead, parseReviewedCommit, parseVerdict, readHead, readReport, reportHash, reportReadAttempts, ReportReadError } from '../src/reports.ts'
+import { branchReportName, isReportName, listReports, openReportFolder, parseFixHead, parseReviewedCommit, parseReviewedStack, parseVerdict, readHead, readReport, reportHash, reportReadAttempts, ReportReadError } from '../src/reports.ts'
 import { tempDir } from './helpers.ts'
 
 // invented report bodies in the review commands' format
@@ -443,3 +443,54 @@ test('a symlinked fix report is never listed, and FIX-<n>.md is read with the sa
   }
 })
 
+
+// ---- stack reports ----
+
+const stackBody = (sha: string, priorities: string[]): string =>
+  `Reviewed stack: \`90\` \u2014 \`feat/top\` @ \`${sha}\` (3 layers, #101\u2013#103)\n${findings(priorities).split('\n').slice(1).join('\n')}`
+
+test('a stack report\'s commit is the tip on its Reviewed stack line', () => {
+  assert.equal(parseReviewedStack(stackBody('ABC1234', []).split('\n')), 'abc1234')
+  assert.equal(parseReviewedStack(['Reviewed stack: `1234567` \u2014 `feat/top`']), null)
+  assert.equal(parseReviewedStack(['Reviewed commit: `feat/top` @ `abc1234`']), null)
+})
+
+test('a stack\'s report is listed for the layer asked about only when its top layer is given, and for the top layer when every file is', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const body = stackBody('abc1234', ['P1'])
+    await write(dir, 'STACK-103.md', body)
+    await write(dir, 'STACK-101.md', body)
+    await write(dir, 'STACK-103-codex.md', body)
+    await write(dir, 'STACK-0103.md', body)
+    const folder = openReportFolder()
+    const entry = (number: number) => ({ name: 'STACK-103.md', number, kind: 'review', draft: null, modifiedAt: '2026-10-26T12:00:00.000Z', sha: 'abc1234', verdict: 'changesRequested', hash: reportHash(body) })
+    for (const layer of [101, 102, 103]) assert.deepEqual(await folder.list(dir, layer, 103), [entry(layer)])
+    // with no top known, not even the PR a file is named for lists one
+    for (const layer of [101, 102, 103]) assert.deepEqual(await folder.list(dir, layer), [])
+    assert.deepEqual((await folder.list(dir)).map(({ name, number }) => [name, number]), [['STACK-101.md', 101], ['STACK-103.md', 103]])
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a stack report is read by name under the same checks as every other report', async () => {
+  const { dir, cleanup } = await tempDir()
+  try {
+    const reports = join(dir, 'reports')
+    await mkdir(join(reports, 'nested'), { recursive: true })
+    await write(reports, 'STACK-103.md', 'the stack')
+    await write(dir, 'STACK-104.md', 'outside')
+    await write(join(reports, 'nested'), 'STACK-105.md', 'nested')
+    await symlink(join(dir, 'STACK-104.md'), join(reports, 'STACK-104.md'))
+    await symlink(join(reports, 'nested', 'STACK-105.md'), join(reports, 'STACK-105.md'))
+    await mkdir(join(reports, 'STACK-106.md'))
+    assert.equal((await readReport(reports, 'STACK-103.md')).raw, 'the stack')
+    await assert.rejects(readReport(reports, 'STACK-103.md', 5), refused('tooLarge'))
+    for (const name of ['STACK-104.md', 'STACK-105.md', 'STACK-106.md', 'STACK-999.md']) await assert.rejects(readReport(reports, name), refused('notFound'), name)
+    for (const name of ['../STACK-104.md', 'nested/STACK-105.md', 'STACK-103-codex.md', 'STACK-103..md', 'STACK-.md', 'STACK-x.md', 'stack-103.md', 'STACK-103.md\n', 'STACK-103.txt']) await assert.rejects(readReport(reports, name), refused('badName'), JSON.stringify(name))
+    assert.deepEqual((await openReportFolder().list(reports, 104, 104)), [], 'a symlink is never listed')
+  } finally {
+    await cleanup()
+  }
+})

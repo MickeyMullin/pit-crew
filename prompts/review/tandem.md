@@ -50,6 +50,7 @@ Unless the flag was `--tandem=manual`, the primary starts its secondaries itself
 - **Leave the reviewed code alone until every launched secondary has exited.** It is reading the same worktree, or for `review-local.md` the same live tree. Do not remove the worktree, check anything out in it, or, under `review-local.md`, make the WIP commit or edit any file.
 - **The launcher's last line of output is its verdict**: `tandem-secondary: ok ...` or `tandem-secondary: failed ... reason=<why>`, with the draft and log paths. Read that line; do not judge by exit code alone.
 - **On `failed`, never consolidate silently without that secondary.** Tell the user the entry, the reason, and the log path, and ask whether to consolidate without it, re-run it, or start it by hand.
+- **With `--emit-json`, record each reviewer's own `review` lines**, `part` `"primary"` for you and `"secondary"` for the secondary, as "Progress" in `emit-json.md` describes: the secondary's `started` when you launch it, and its `done` or `skipped` when you have checked its draft or it has failed. You alone write them; a secondary writes no JSON.
 - Do not start a secondary for the re-review after a fix; that review is yours alone (see "Consolidating"). A re-review the user asks for later is a different thing (see "Re-reviews").
 
 Files:

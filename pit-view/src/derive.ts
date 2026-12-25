@@ -680,6 +680,9 @@ type TicketSource = {
   closingIssuesReferences: { nodes: RawIssueRef[] }
 }
 
+// a ticket key as one part of an address: a character that would end the part, such as # or /, is escaped, and half of a surrogate pair, which cannot be, is replaced
+export const keyInUrl = (key: string): string => encodeURIComponent(key.toWellFormed())
+
 const fillTemplate = (template: string, values: Record<string, string>): string | undefined => {
   if (template === '') return undefined
   if (template.includes('{baseUrl}') && (values.baseUrl ?? '') === '') return undefined
@@ -706,7 +709,7 @@ const systemTickets = (system: TicketSystem, source: TicketSource, config: Confi
   return keys.map((key) => {
     const ticket: Ticket = { system: system.name, label: key }
     const url = fillTemplate(system.linkTemplate, {
-      baseUrl: system.baseUrl.replace(/\/+$/, ''), key, repo: config.repo, n: /(\d+)$/.exec(key)?.[1] ?? '',
+      baseUrl: system.baseUrl.replace(/\/+$/, ''), key: keyInUrl(key), repo: config.repo, n: /(\d+)$/.exec(key)?.[1] ?? '',
     })
     if (url !== undefined) ticket.url = url
     return ticket
@@ -785,6 +788,12 @@ export const markedStackTop = (prs: readonly (StackMark & Omit<BasePr, 'number'>
   const under = below === undefined ? null : markedStack(below)
   if (place === null || under === null) return null
   return place.position === (place.position > under.position ? place.size : 1) ? top.number : null
+}
+
+// the PR number a stack's report is named for, as every layer looks it up: the stack's top layer, which for a stack of one is the PR itself; null when GitHub marks no stack, or the top is not among these PRs
+export const stackReportTop = (prs: readonly (StackMark & Omit<BasePr, 'number'>)[], number: number): number | null => {
+  const own = prs.find((pr) => pr.number === number)
+  return own !== undefined && markedStack(own)?.size === 1 ? number : markedStackTop(prs, number)
 }
 
 // the indication for a PR whose base ref is another open PR's head ref. Recomputed over every open PR, since a PR's base may live on another page; a PR whose head is the default branch (a fork's main) never counts as a base. For a PR GitHub does not mark, walk base links down to a PR whose base is not an open PR's branch: that PR is position 1, and the chain's size is the number of PRs that reach it. A PR GitHub marks (`marked` holds the stacks it marks) takes its position and size from its marker instead, and the page prints only the PR it is based on beside its stack chip

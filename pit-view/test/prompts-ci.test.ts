@@ -121,6 +121,12 @@ test('review-stack makes the offer without waiting, and re-reads the head after 
   assert.doesNotMatch(prompt, /or CI that had not finished/)
 })
 
+test('review-stack names its report for the top layer\'s PR number, which is how Pit View finds it from every layer', async () => {
+  const prompt = await read('prompts/review/review-stack.md')
+  assert.match(prompt, /agents\/output\/STACK-<number>\.md`, where `<number>` is the top layer's PR number \(not the stack's repo-scoped `number`, and not its `id`\)/)
+  assert.match(bullet(prompt, '- **If no file has that name, look for this stack\'s report under an earlier name'), /only when its `Reviewed stack:` line carries this stack's `number`/)
+})
+
 test('review-dependabot chooses the form before the report, and its Posted as line says when nothing was posted', async () => {
   const prompt = await read('prompts/review/review-dependabot.md')
   assert.match(prompt, /- Posted as: approval, comment, or request changes, and why, or `not posted` and why/)

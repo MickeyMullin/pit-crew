@@ -42,6 +42,8 @@ export type ConductorEvent =
   | { kind: 'stalled', key: string, slot: number, attempt: number }
   | { kind: 'statusChecked', key: string, slot: number, attempt: number, answer: StatusAnswer, line: string }
   | { kind: 'ended', key: string, slot: number, attempt: number, end: AttemptEnd, detail: string | null }
+  // the run as a whole has failed: every attempt it had is over and none succeeded
+  | { kind: 'missing', key: string, slot: number, attempts: readonly AttemptRecord[] }
 
 // what a status check may know of its attempt: whether its end has been decided, and a promise that resolves the moment it is
 export type AttemptWatch = { settled: () => boolean, ended: Promise<void> }
@@ -238,6 +240,7 @@ const conduct = async <L>(run: StepRun<L>, deps: ConductorDeps<L>): Promise<RunO
     if (ended.end === 'succeeded') return { key: run.key, role: run.role, slot: run.slot, state: 'succeeded', launch: attempt.launch, attempts }
     if (ended.left) break
   }
+  deps.onEvent({ kind: 'missing', key: run.key, slot: run.slot, attempts })
   return { key: run.key, role: run.role, slot: run.slot, state: 'missing', launch: null, attempts }
 }
 

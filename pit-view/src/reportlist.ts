@@ -2,6 +2,7 @@
 // the reports viewer's list (section 8 of DESIGN.md, Drawer, Reports, and section 14, The Reports page): the stored reports, the files in the reports folder that are not stored yet, and the viewer's own posts on GitHub, as one list of entries, newest first, each saying where it came from. A review in tandem is one entry with its reviewers under it. Pure but for reading what it is given: nothing here writes, asks GitHub, or reads a report's text
 import type { ViewerPost } from './github.ts'
 import type { RecordedRole } from './models.ts'
+import { stackTopOf } from './reports.ts'
 import type { ReportListing, ReportVerdict } from './reports.ts'
 import { modelAccessOf, sameCommit } from './reportstore.ts'
 import type { ModelAccess, ReportKind, ReportSummary } from './reportstore.ts'
@@ -63,6 +64,13 @@ const currentHead = (head: string | null, reviewed: string | null): boolean | nu
   head === null || reviewed === null || reviewed === '' ? null : head.toLowerCase().startsWith(reviewed.toLowerCase())
 
 const prFields = (pr: EntryPr, number: number): Pick<ReportEntry, 'prNumber' | 'title' | 'prState' | 'prClosedAt'> => ({ prNumber: number, title: pr.title, prState: pr.state, prClosedAt: pr.closedAt })
+
+// the head a report's commit is compared with: the PR's own, or for a stack review the top layer's, which is what it read
+const headFor = (name: string | null, stack: boolean, facts: EntryPr, pr: Pr): string | null => {
+  if (!stack) return facts.headOid
+  const top = stackTopOf(name)
+  return top === null ? null : pr(top).headOid
+}
 
 const writtenAt = (row: ReportSummary): string => row.fileMtime !== null && row.fileMtime > row.createdAt ? row.fileMtime : row.createdAt
 
@@ -129,12 +137,13 @@ const rowPrFields = (row: ReportSummary, facts: EntryPr): Pick<ReportEntry, 'prN
   ...facts.state === 'unknown' && row.prClosedAt !== null ? { prState: 'closed' as const } : {}, prClosedAt: facts.state === 'open' ? null : facts.closedAt ?? row.prClosedAt,
 })
 
-const storedEntry = (final: ReportSummary, drafts: readonly Piece[], facts: EntryPr): ReportEntry => {
+const storedEntry = (final: ReportSummary, drafts: readonly Piece[], pr: Pr): ReportEntry => {
+  const facts = pr(final.prNumber)
   const tandem = final.tandem || drafts.length > 0
   return {
     ...partOfRow(final), ...rowPrFields(final, facts),
     key: `database:${final.id}`, source: 'database', kind: final.kind, id: final.id, name: final.fileName, runId: final.runId, at: writtenAt(final),
-    reviewedCommit: final.reviewedOid, isCurrentHead: currentHead(facts.headOid, final.reviewedOid), verdict: verdictOf(final.verdict),
+    reviewedCommit: final.reviewedOid, isCurrentHead: currentHead(headFor(final.fileName, final.command === 'review-stack', facts, pr), final.reviewedOid), verdict: verdictOf(final.verdict),
     posted: final.postedForm === null ? null : { form: final.postedForm, url: final.postedUrl, at: final.postedAt }, notPostedReason: final.notPostedReason,
     importedFrom: final.ingest === 'file' ? final.fileName : null, supersededAt: final.supersededAt, tandem, degraded: final.degraded,
     reviewers: tandem ? reviewersOf(drafts, final.models?.roles ?? []) : [],
@@ -143,10 +152,10 @@ const storedEntry = (final: ReportSummary, drafts: readonly Piece[], facts: Entr
 
 const fileKind = (file: ReportListing, facts: EntryPr): ReportKind => file.kind === 'fix' ? 'fix' : facts.own ? 'self' : 'review'
 
-const fileEntry = (file: ReportListing, drafts: readonly Piece[], facts: EntryPr): ReportEntry => ({
+const fileEntry = (file: ReportListing, drafts: readonly Piece[], facts: EntryPr, pr: Pr): ReportEntry => ({
   ...noPart, ...prFields(facts, file.number),
   key: `disk:${file.name}`, source: 'disk', kind: fileKind(file, facts), id: null, name: file.name, runId: null, at: file.modifiedAt,
-  reviewedCommit: file.sha, isCurrentHead: currentHead(facts.headOid, file.sha), verdict: file.verdict, posted: null, notPostedReason: null,
+  reviewedCommit: file.sha, isCurrentHead: currentHead(headFor(file.name, stackTopOf(file.name) !== null, facts, pr), file.sha), verdict: file.verdict, posted: null, notPostedReason: null,
   importedFrom: null, supersededAt: null, tandem: drafts.length > 0, degraded: false, reviewers: reviewersOf(drafts, []),
 })
 
@@ -177,18 +186,19 @@ const isLoose = ({ row }: Piece): boolean => row === null || row.runId === null
 const draftsInFolder = (row: ReportSummary): boolean =>
   row.tandem && row.fileName === `PR-${row.prNumber}.md` && (row.models?.roles ?? []).every((role) => role.slot === undefined)
 
-// the final report a draft is under, or null. A run's draft goes by the run's group. A loose one goes with the first final report of its PR and commit written at or after it, wherever each of the two is, else with the last, though never with a run's report from before it: that run was over
+// the final report a draft is under, or null. A run's draft goes by the run's group. A loose one goes with the first final report of its PR and commit written at or after it, wherever each of the two is, else with the last, though never with a run's report from before it: that run was over. A stack's report takes none, since its own drafts are never listed
 const finalOf = (draft: Piece, finals: readonly Final[]): Final | null => {
   if (!isLoose(draft)) return finals.find(({ piece }) => piece.row?.groupId === draft.row?.groupId && piece.row?.kind === draft.row?.kind) ?? null
   const near = finals
-    .filter(({ piece }) => (piece.row ?? piece.file).kind !== 'fix' && sameCommit(commitOf(piece), commitOf(draft)) && (isLoose(piece) || (piece.row !== null && draftsInFolder(piece.row))))
+    .filter(({ piece }) => (piece.row ?? piece.file).kind !== 'fix' && stackTopOf(piece.file?.name ?? null) === null && sameCommit(commitOf(piece), commitOf(draft)) && (isLoose(piece) || (piece.row !== null && draftsInFolder(piece.row))))
     .sort((a, b) => createdOf(a.piece).localeCompare(createdOf(b.piece)))
   return near.find(({ piece }) => createdOf(piece) >= createdOf(draft)) ?? near.findLast(({ piece }) => isLoose(piece)) ?? null
 }
 
-// whether a file's report is stored already: the same file at the same time, or the same text in the same kind and role, which is how the import itself tells (importFiles in src/reportstore.ts). fix-ci's report is stored by nothing, so it is always the folder's, even with the text of a stored fix report
+// whether a file's report is stored already: the same file at the same time, or the same text in the same kind and role, which is how the import itself tells (importFiles in src/reportstore.ts). fix-ci's report is stored by nothing, so it is always the folder's, even with the text of a stored fix report. A stack review's row is on the PR its run was started from, so a stack's file may be any PR's row among those given
 export const isImported = (file: ReportListing, rows: readonly ReportSummary[]): boolean => !file.name.startsWith('FIX-CI-') && rows.some((row) => {
-  if (row.prNumber !== file.number || (row.kind === 'fix') !== (file.kind === 'fix')) return false
+  if ((row.command === 'review-stack') !== (stackTopOf(file.name) !== null)) return false
+  if ((row.prNumber !== file.number && row.command !== 'review-stack') || (row.kind === 'fix') !== (file.kind === 'fix')) return false
   if (row.fileName === file.name && row.fileMtime === file.modifiedAt) return true
   return file.hash !== null && row.bodyHash === file.hash && (row.role === 'reviewer') === (file.draft !== null) && (file.draft === null || row.fileName === file.name)
 })
@@ -205,7 +215,7 @@ const entriesOfPr = (rows: readonly ReportSummary[], files: readonly ReportListi
     else home.push(draft)
   }
   return [
-    ...finals.map(({ piece: { row, file }, drafts }) => row === null ? fileEntry(file, drafts, pr(file.number)) : storedEntry(row, drafts, pr(row.prNumber))),
+    ...finals.map(({ piece: { row, file }, drafts }) => row === null ? fileEntry(file, drafts, pr(file.number), pr) : storedEntry(row, drafts, pr)),
     ...alone.flatMap((drafts) => draftsEntry(drafts, pr) ?? []),
   ]
 }
@@ -243,7 +253,8 @@ export const reportEntries = (rows: readonly ReportSummary[], files: readonly Re
     return found
   }
   for (const row of rows) of(row.prNumber).rows.push(row)
-  for (const file of files) of(file.number).files.push(file)
+  // a stack's report is stored on the PR its run was started from, which may not be the PR its file is listed for
+  for (const file of files) if (stackTopOf(file.name) === null || !isImported(file, rows)) of(file.number).files.push(file)
   return [...byPr.values()].flatMap((one) => entriesOfPr(one.rows, one.files, pr))
 }
 

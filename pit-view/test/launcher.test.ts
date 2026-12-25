@@ -502,6 +502,24 @@ test('five slots in fixed order, every one pending until its line arrives, and t
   assert.equal(empty[0]?.state, 'pending')
 })
 
+test('a review line naming a reviewer moves that reviewer\'s lane and never the step: not its state, its time, or its note', () => {
+  const at = (minute: number): string => `2026-10-28T14:0${minute}:00Z`
+  const lane = (part: 'primary' | 'secondary', state: StepEvent['state'], minute: number, note: string | null = null): StepEvent => ({ ...event('review', state, at(minute), note), part })
+  const started = foldSteps(emptySteps(), [event('review', 'started', at(0), '2 reviewers'), lane('secondary', 'started', 0), lane('primary', 'started', 0)])
+  const oneDone = foldSteps(started, [lane('primary', 'done', 2, 'Reviewer 1: draft written')])
+  assert.deepEqual(oneDone[1], {
+    step: 'review', state: 'started', at: at(0), note: '2 reviewers',
+    lanes: [{ part: 'primary', state: 'done', at: at(2), note: 'Reviewer 1: draft written' }, { part: 'secondary', state: 'started', at: at(0), note: null }],
+  })
+  assert.equal(started[1]?.lanes?.[0]?.state, 'started', 'folding never mutates its input')
+  assert.ok(oneDone.every((slot) => slot.step === 'review' || !('lanes' in slot)))
+  // a secondary's end may come after the step's own, and a line about the step while it runs keeps the lanes
+  const late = foldSteps(oneDone, [event('review', 'started', at(3), 'a flag'), event('review', 'done', at(3)), event('consolidate', 'started', at(3)), lane('secondary', 'done', 4)])
+  assert.deepEqual([late[1]?.state, late[1]?.at, late[1]?.lanes?.map((one) => one.state)], ['done', at(3), ['done', 'done']])
+  // the re-review after a fix is a new pass by one agent, with no lanes
+  assert.equal(foldSteps(late, [event('review', 'started', at(6))])[1]?.lanes, undefined)
+})
+
 test('a run that never stepped, or whose folder is gone, has five pending slots rather than an error', () => {
   assert.deepEqual(stepsOf(runRow()), emptySteps())
   const stepped = foldSteps(emptySteps(), [event('post', 'done', '2026-10-28T14:00:00Z')])
@@ -688,6 +706,17 @@ test('stdin closes once a result arrives while no background task is outstanding
   assert.deepEqual(state.denials, ['Write'])
   assert.equal(state.costUsd, 0.9)
   assert.equal(foldStream(state, 'not json').closeStdin, false)
+  // the shape real reviews in tandem wrote: a task still running is listed with no status, and one that ended is no longer listed
+  let real = emptyStream()
+  const closes = (event: unknown): boolean => {
+    const next = foldStream(real, JSON.stringify(event))
+    real = next.state
+    return next.closeStdin
+  }
+  assert.equal(closes({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'b1', task_type: 'local_bash', description: 'Run the second reviewer', start_time: 1797512429918, run_id: null }], uuid: 'u1', session_id: 's1' }), false)
+  assert.equal(closes({ type: 'result', subtype: 'success', permission_denials: [] }), false)
+  assert.equal(closes({ type: 'system', subtype: 'background_tasks_changed', tasks: [], uuid: 'u2', session_id: 's1' }), false)
+  assert.equal(closes({ type: 'result', subtype: 'success', permission_denials: [] }), true)
   // Codex names its session in its first event
   assert.equal(foldStream(emptyStream(), '{"type":"thread.started","thread_id":"th-1"}', 'codex').state.sessionId, 'th-1')
   // the event names a session for Codex alone, whose own rule it is
@@ -957,6 +986,36 @@ test('one run per PR: a second start is refused while one is in flight, even bef
     await h.launcher.settled(1)
     await h.launcher.start(request())
     assert.equal(h.launch.children.length, 3)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('a part is read on a review line alone, and one that names neither reviewer makes the line unread rather than the step\'s', () => {
+  const line = (patch: Record<string, unknown>): StepEvent | null => parseStepEvent(JSON.stringify({ at: '2026-10-28T14:00:00Z', step: 'review', state: 'done', note: null, ...patch }))
+  assert.equal(line({ part: 'secondary' })?.part, 'secondary')
+  assert.equal(line({ part: 'third' }), null)
+  assert.ok(!('part' in line({ part: null })!))
+  assert.ok(!('part' in line({ step: 'consolidate', part: 'primary' })!))
+})
+
+test('a reviewer\'s line moves the run\'s last step time and its lane, and leaves its step and state alone, whether read alone or beside a later step', async () => {
+  const h = await harness()
+  try {
+    const run = await h.launcher.start(request())
+    const child = h.launch.children[0]!
+    const lane = (part: string, state: string, at: string): string => JSON.stringify({ at, step: 'review', state, note: null, part })
+    await child.events(step('review', 'started', '2026-10-26T14:06:00Z'), lane('primary', 'started', '2026-10-26T14:06:01Z'))
+    await h.launcher.check()
+    await child.events(lane('primary', 'done', '2026-10-26T14:08:00Z'))
+    await h.launcher.check()
+    let stored = h.cache.getRun(run.id)!
+    assert.deepEqual([stored.lastStepAt, stored.step, stored.stepState], ['2026-10-26T14:08:00Z', 'review', 'started'])
+    assert.deepEqual(stored.steps?.[1]?.lanes, [{ part: 'primary', state: 'done', at: '2026-10-26T14:08:00Z', note: null }])
+    await child.events(step('review', 'done', '2026-10-26T14:09:00Z'), step('consolidate', 'started', '2026-10-26T14:09:01Z'), lane('secondary', 'done', '2026-10-26T14:10:00Z'))
+    await h.launcher.check()
+    stored = h.cache.getRun(run.id)!
+    assert.deepEqual([stored.lastStepAt, stored.step, stored.stepState], ['2026-10-26T14:10:00Z', 'consolidate', 'started'])
   } finally {
     await h.cleanup()
   }
