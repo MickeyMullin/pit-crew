@@ -138,6 +138,24 @@ test('what the router sees on a PR is in its drawer\'s Next Action section, firs
   })
 })
 
+test('a self-review fix\'s question reads as paragraphs and lists, a finding\'s code as code, and a patch that changes nothing leaves its elements', async () => {
+  const asked = 'Two findings need you. 1. **Retry limit**: (a) keep `3`, or (b) raise it. 2. <b>Names</b>: (a) keep, or (b) rename.'
+  const findings = ['Name `retryLimit`']
+  const offered = item({ id: 6, kind: 'selfReview', state: 'skipped', reason: 'approvedP3', newPr: { branch: 'fix/retry-p3', base: 'main', findings, omitted: 0 } })
+  const router = routerOf([question({ kind: 'selfReview', question: asked }), offered])
+  await withDrawer(router, { status: 200, body: {} }, async ({ card, show }) => {
+    assert.equal(card(4).querySelector('.router-card-title')!.textContent, 'Self-review findings')
+    const shown = card(4).querySelector('[data-router-question]')!
+    assert.deepEqual(shown.querySelectorAll('ol').map((list) => [list.getAttribute('type'), list.children.length]), [['1', 2], ['a', 2], ['a', 2]])
+    assert.equal(shown.querySelector('strong')!.textContent, 'Retry limit')
+    assert.equal(shown.querySelectorAll('b').length, 0)
+    assert.match(shown.textContent, /<b>Names<\/b>/)
+    assert.equal(card(6).querySelector('.auto-list')!.querySelector('code')!.textContent, 'retryLimit')
+    show(routerOf([question({ kind: 'selfReview', question: asked }), offered]))
+    assert.equal(card(4).querySelector('[data-router-question]'), shown)
+  })
+})
+
 test('a question has a reply box: the answer being typed outlives every patch and the drawer\'s closing, and is sent to the record that asked', async () => {
   await withDrawer(routerOf([question()]), { status: 200, body: {} }, async ({ show, card, sent, said, close, open }) => {
     assert.equal(card(4).querySelector('[data-router-question]')!.textContent, 'Keep the old retry limit?')
