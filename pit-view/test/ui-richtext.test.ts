@@ -104,11 +104,27 @@ test('hostile text: raw HTML is text, only an http or https address is a link, a
   })
 })
 
-test('deep nesting and a very long text are shown whole, as written', () => {
-  const deep = `${'> '.repeat(400)}end`
-  assert.match(JSON.stringify(richBlocks(deep)), /end/)
-  const long = `${'(a) x (b) y '.repeat(1000)}\nlast`
-  assert.deepEqual(read(long), [long])
+test('indented code is code whatever its lines look like, and an indented item right under a paragraph is still a list', () => {
+  assert.deepEqual(read('Run:\n\n    - example\n    1. another\n\n    # third\n\nafter'), ['Run:', { code: '- example\n1. another\n\n# third' }, 'after'])
+  assert.deepEqual(read('    - example'), [{ code: '- example' }])
+  assert.deepEqual(read('## Example\n    * one'), [{ heading: 'Example' }, { code: '* one' }])
+  assert.deepEqual(read('- item\n\n      - code in it\n\n- next'), [['bullet', ['item', { code: '- code in it' }], ['next']]])
+  assert.deepEqual(read('- item\n\n    - nested'), [['bullet', ['item', ['bullet', ['nested']]]]])
+  assert.deepEqual(read('Pick:\n    - one\n    - two'), ['Pick:', ['bullet', ['one'], ['two']]])
+})
+
+test('nesting past the limit is shown as written, with nothing lost', () => {
+  assert.match(JSON.stringify(richBlocks(`${'> '.repeat(400)}end`)), /end/)
+})
+
+test('a long text is formatted as a short one is', () => {
+  const finding = (at: number): string => `## Finding ${at}\n\nThe **retry** limit in \`src/retry.ts\` is wrong: (a) keep it, or (b) raise it. I recommend (b).\n\n- one\n- two`
+  const long = Array.from({ length: 300 }, (_, at) => finding(at)).join('\n\n')
+  assert.ok(long.length > 30_000)
+  assert.deepEqual(richBlocks(long), Array.from({ length: 300 }, (_, at) => richBlocks(finding(at))).flat())
+  // all on one line
+  const line = Array.from({ length: 1_000 }, (_, at) => `Finding ${at}: (a) keep it, or (b) raise it.`).join(' ')
+  assert.deepEqual(read(line), Array.from({ length: 1_000 }, (_, at) => [`Finding ${at}:`, ['a', ['keep it, or'], ['raise it.']]]).flat())
 })
 
 test('the elements: a list keeps its numbers or letters, code is monospaced, and a title on one line has no block', () => {

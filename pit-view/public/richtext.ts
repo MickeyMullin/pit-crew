@@ -25,8 +25,6 @@ export type Block =
 
 // blocks and emphasis nested deeper than this read as plain text, so no text can exhaust the stack
 const maxDepth = 8
-// a text longer than this is shown as written, its line breaks kept: nothing a person is asked runs to this length
-const maxLength = 10_000
 
 // ---- inline
 
@@ -79,6 +77,14 @@ const emphasisMark = /\*\*|__|\*|_/y
 const namedLink = /\[([^[\]\n]+)\]\((https?:\/\/[^\s()]+(?:\([^\s()]*\)[^\s()]*)*)(?:\s+"[^"\n]*")?\)/y
 const bareLink = /https?:\/\/[^\s<>`"]+/y
 
+// a bare address without what follows it: punctuation that ends the sentence, and a bracket that closes one around the address
+const addressOf = (found: string): string => {
+  let end = found.length
+  while (end > 0 && ".,;:!?'*_]".includes(found[end - 1]!)) end -= 1
+  const close = found.includes('(') ? -1 : found.indexOf(')')
+  return found.slice(0, close < 0 ? end : Math.min(close, end))
+}
+
 export const inlineOf = (text: string, depth = 0): Inline[] => {
   const out: Inline[] = []
   let plain = ''
@@ -130,12 +136,12 @@ export const inlineOf = (text: string, depth = 0): Inline[] => {
     }
     if (char === 'h' && !isWord(text[at - 1])) {
       bareLink.lastIndex = at
-      // punctuation that ends the sentence, and a bracket that closes one around the address, are not the address's
-      const shown = bareLink.exec(text)?.[0].replace(/[.,;:!?'*_\]]+$/, '')
-      const address = shown === undefined ? undefined : shown.includes('(') ? shown : shown.replace(/\).*$/, '')
-      const href = safeHref(address)
-      if (address !== undefined && href !== null) {
-        put({ kind: 'link', url: href, of: [address] })
+      const address = addressOf(bareLink.exec(text)?.[0] ?? '')
+      if (address !== '') {
+        const href = safeHref(address)
+        // one that is no address after all is text, passed over whole so that it is not read again from each of its parts
+        if (href === null) plain += address
+        else put({ kind: 'link', url: href, of: [address] })
         at += address.length
         continue
       }
@@ -170,8 +176,8 @@ type Marker = { at: number, end: number, kind: string, marks: Marks, ordinal: nu
 
 // 1. or 1), a. or a), (1) or (a), and a capital as A: or, its words after it, A (recommended):
 const markerWords = /(?<=^|\s)(\*\*)?(?:\(([a-zA-Z]|\d{1,2})\)|([a-zA-Z]|\d{1,2})([.)])|([A-Z])(?::|(?= \([^()\n]{1,40}\):\s)))(\*\*)?[^\S\n]+(?=\S)/g
-// where a sentence ends and another begins, leaving out the usual abbreviations
-const sentenceEnd = /(?<!\b(?:e\.g|i\.e|etc|vs|cf|No|approx))[.?!][)"'”’*_]*\s+(?=["'“‘(*_`[]*\p{Lu}|`)/gu
+// where a line ends, or a sentence ends and another begins, leaving out the usual abbreviations
+const sentenceEnd = /\n|(?<!\b(?:e\.g|i\.e|etc|vs|cf|No|approx))[.?!][)"'”’*_]*\s+(?=["'“‘(*_`[]*\p{Lu}|`)/gu
 const lineEnd = /\n/g
 
 // the parts of a text that are code, where no marker or sentence end is looked for
@@ -186,10 +192,21 @@ const codeRanges = (text: string): [number, number][] => {
   return ranges
 }
 
+// whether an index is inside one of those parts, which are in order
+const isInside = (ranges: readonly [number, number][], at: number): boolean => {
+  let [low, high] = [0, ranges.length]
+  while (low < high) {
+    const middle = (low + high) >> 1
+    if (ranges[middle]![1] <= at) low = middle + 1
+    else high = middle
+  }
+  return low < ranges.length && ranges[low]![0] < at
+}
+
 const markersIn = (text: string, code: readonly [number, number][]): Marker[] => [...text.matchAll(markerWords)].flatMap((found): Marker[] => {
   const [whole, open, inBrackets, bare, after, capital, close] = found
   const at = found.index
-  if (code.some(([from, to]) => at >= from && at < to)) return []
+  if (isInside(code, at)) return []
   const lineStart = at === 0 || text[at - 1] === '\n'
   // 1., a), and A: begin an item only where one can begin: on a new line, or after punctuation, or, or and; (a) is a marker anywhere
   if (inBrackets === undefined && !lineStart && !/(?:[.:;,?!)”"—–*]|\b(?:or|and))\s+$/i.test(text.slice(Math.max(0, at - 12), at))) return []
@@ -202,50 +219,66 @@ const markersIn = (text: string, code: readonly [number, number][]): Marker[] =>
   }]
 })
 
-// the first run of markers that counts up from its first, one of a kind, with words of its own after each: a mention of the choices, such as (a) or (b), is no list
-const runIn = (text: string, markers: readonly Marker[]): Marker[] | null => {
-  for (const [index, first] of markers.entries()) {
+// the first run of markers, of those from an index on, that counts up from its first, one of a kind, with words of its own after each: a mention of the choices, such as (a) or (b), is no list. next is the index past its last marker
+const runIn = (text: string, markers: readonly Marker[], from: number): { run: Marker[], next: number } | null => {
+  for (let index = from; index < markers.length; index += 1) {
+    const first = markers[index]!
     if (first.ordinal !== 1) continue
     const run = [first]
-    for (const next of markers.slice(index + 1)) {
-      if (next.kind !== first.kind) continue
-      if (next.ordinal === 1) break
-      if (next.ordinal === run.length + 1) run.push(next)
+    let next = index + 1
+    for (let at = next; at < markers.length; at += 1) {
+      const marker = markers[at]!
+      if (marker.kind !== first.kind) continue
+      if (marker.ordinal === 1) break
+      if (marker.ordinal !== run.length + 1) continue
+      run.push(marker)
+      next = at + 1
     }
     if (run.length < 2) continue
     const words = run.map((marker, at) => text.slice(marker.end, run[at + 1]?.at ?? text.length))
-    if (words.every((item) => /[\p{L}\p{N}]/u.test(item) && !/^(?:or|and|is|are|was|were)\b/i.test(item))) return run
+    if (words.every((item) => /[\p{L}\p{N}]/u.test(item) && !/^(?:or|and|is|are|was|were)\b/i.test(item))) return { run, next }
   }
   return null
 }
 
 const paragraph = (text: string): Block[] => text.trim() === '' ? [] : [{ kind: 'paragraph', of: inlineOf(text.trim()) }]
 
-// a paragraph's text as blocks: the words before its list, the list, and the words after it, which are read again for another
+// a paragraph's text as blocks: the words before its list, the list, and the words after it, which are read on for another. The markers and the code are found once for the whole text, so a long one is not read again for each list in it
 const unrolled = (source: string, depth: number): Block[] => {
+  const text = source.trim()
+  if (depth >= maxDepth) return paragraph(text)
   const blocks: Block[] = []
-  let text = source.trim()
-  while (text !== '') {
-    const code = codeRanges(text)
-    const markers = depth < maxDepth ? markersIn(text, code) : []
-    const run = runIn(text, markers)
-    if (run === null) return [...blocks, ...paragraph(text)]
-    const first = run[0]!
+  const code = codeRanges(text)
+  const markers = markersIn(text, code)
+  let from = 0
+  let index = 0
+  while (from < text.length) {
+    const found = runIn(text, markers, index)
+    if (found === null) break
+    const { run, next } = found
     const last = run.at(-1)!
     // the last item ends with its line, or its sentence when the list runs on inside a line, unless the items before it are longer than that themselves; the same markers beginning again say that it has ended
-    const ends = (from: number, to: number): number[] => (run.every((marker) => marker.lineStart) ? [lineEnd] : [sentenceEnd, lineEnd])
-      .flatMap((pattern) => [...text.slice(from, to).trimEnd().matchAll(pattern)].map((found) => from + found.index + found[0].length))
-      .filter((at) => !code.some(([start, end]) => at > start && at < end))
-    const long = run.slice(0, -1).some((marker, at) => ends(marker.end, run[at + 1]!.at).length > 0)
-    const again = markers.some((marker) => marker.at > last.at && marker.kind === last.kind && marker.ordinal === 1)
-    const after = !long || again ? ends(last.end, text.length) : []
-    const end = after.length === 0 ? text.length : Math.min(...after)
-    blocks.push(...paragraph(text.slice(0, first.at)), {
-      kind: 'list', marks: first.marks, start: 1,
+    const pattern = run.every((marker) => marker.lineStart) ? lineEnd : sentenceEnd
+    const endIn = (start: number, end: number): number | null => {
+      for (const match of text.slice(start, end).trimEnd().matchAll(pattern)) {
+        const at = start + match.index + match[0].length
+        if (!isInside(code, at)) return at
+      }
+      return null
+    }
+    const long = run.slice(0, -1).some((marker, at) => endIn(marker.end, run[at + 1]!.at) !== null)
+    let again = false
+    for (let at = next; at < markers.length && !again; at += 1) again = markers[at]!.kind === last.kind && markers[at]!.ordinal === 1
+    const end = (!long || again ? endIn(last.end, text.length) : null) ?? text.length
+    blocks.push(...paragraph(text.slice(from, run[0]!.at)), {
+      kind: 'list', marks: last.marks, start: 1,
       items: run.map((marker, at) => unrolled(`${marker.bold ? '**' : ''}${text.slice(marker.end, run[at + 1]?.at ?? end)}`, depth + 1)),
     })
-    text = text.slice(end).trim()
+    from = end
+    index = next
+    while (index < markers.length && markers[index]!.at < from) index += 1
   }
+  blocks.push(...paragraph(text.slice(from)))
   return blocks
 }
 
@@ -265,6 +298,8 @@ const blocksOf = (lines: readonly string[], depth: number): Block[] => {
   if (depth >= maxDepth) return paragraph(lines.join('\n'))
   const blocks: Block[] = []
   let at = 0
+  // the index just past the last paragraph
+  let pastText = -1
   while (at < lines.length) {
     const line = lines[at]!
     if (line.trim() === '') {
@@ -298,6 +333,13 @@ const blocksOf = (lines: readonly string[], depth: number): Block[] => {
       blocks.push({ kind: 'quote', of: blocksOf(lines.slice(from, at).map((text) => text.replace(quoteLine, '')), depth + 1) })
       continue
     }
+    // a line indented this far is code whatever it holds, a list's marker included, except right under a paragraph's words, which code cannot interrupt
+    if (indentOf(line) >= 4 && at !== pastText) {
+      const from = at
+      while (at < lines.length && (indentOf(lines[at]!) >= 4 || lines[at]!.trim() === '')) at += 1
+      blocks.push({ kind: 'code', text: lines.slice(from, at).map((text) => outdent(text, 4)).join('\n').trimEnd() })
+      continue
+    }
     const first = itemLine.exec(line)
     if (first !== null) {
       const ordered = first[3] !== undefined
@@ -307,12 +349,13 @@ const blocksOf = (lines: readonly string[], depth: number): Block[] => {
       while (at < lines.length) {
         const next = lines[at]!
         if (next.trim() === '') {
-          // a blank line stays in the list while what follows it does
-          const after = lines.slice(at).find((text) => text.trim() !== '')
+          // blank lines stay in the list while what follows them does
+          let past = at + 1
+          while (past < lines.length && lines[past]!.trim() === '') past += 1
+          const after = lines[past]
           const goesOn = after !== undefined && (indentOf(after) >= inside || (itemLine.test(after) && !ruleLine.test(after) && (itemLine.exec(after)![3] !== undefined) === ordered))
           if (!goesOn) break
-          items.at(-1)!.push('')
-          at += 1
+          for (; at < past; at += 1) items.at(-1)!.push('')
           continue
         }
         const item = ruleLine.test(next) ? null : itemLine.exec(next)
@@ -329,26 +372,17 @@ const blocksOf = (lines: readonly string[], depth: number): Block[] => {
       blocks.push({ kind: 'list', marks: ordered ? '1' : 'bullet', start: ordered ? Number(first[3]) : 1, items: items.map((item) => blocksOf(item, depth + 1)) })
       continue
     }
-    if (indentOf(line) >= 4) {
-      const from = at
-      while (at < lines.length && (indentOf(lines[at]!) >= 4 || lines[at]!.trim() === '')) at += 1
-      blocks.push({ kind: 'code', text: lines.slice(from, at).map((text) => outdent(text, 4)).join('\n').trimEnd() })
-      continue
-    }
     const from = at
     at += 1
     while (at < lines.length && lines[at]!.trim() !== '' && !beginsBlock(lines[at]!)) at += 1
     blocks.push(...unrolled(lines.slice(from, at).map((text) => text.trim()).join('\n'), depth))
+    pastText = at
   }
   return blocks
 }
 
 // a text as blocks; a line break inside a paragraph is kept, as a comment on GitHub keeps it
-export const richBlocks = (text: string): Block[] => {
-  const lines = text.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n')
-  if (text.length <= maxLength) return blocksOf(lines, 0)
-  return [{ kind: 'paragraph', of: lines.flatMap((line, at): Inline[] => at === 0 ? [line] : [{ kind: 'break' }, line]) }]
-}
+export const richBlocks = (text: string): Block[] => blocksOf(text.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n'), 0)
 
 // ---- elements
 
