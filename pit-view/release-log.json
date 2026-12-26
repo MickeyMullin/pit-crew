@@ -2,6 +2,84 @@
   "//": "Pit View's release log, newest entry first; the header's version label reads the top entry, and the release notes page (/release-notes.html) shows every entry. Do not edit it by hand: before a branch's last commit, run `pnpm release:entry --task <id>` in pit-view/, naming each Dispatch task the branch lands, which adds one entry for the branch at the top (or replaces the branch's entry on a re-run, keeping its key). An entry lists the tasks it brings: those named with --task, and every finished task of the Dispatch project Pit View, of any kind and whenever it was finished, that no entry lists yet, each with its day and a one-sentence summary; a branch that brings none adds no entry and takes no version number. An entry's key is an autonumber surrogate, one more than the largest key on master; its version is the date the entry was written, in Eastern time, with (2), (3) and so on for a second or later entry that day; its branch names the branch that wrote it, so no two branches ever write the same entry. Two branches in flight on the same day both take the same key and day number from master's copy, and since their branches differ, the second to merge conflicts at the top of this file: merge master into that branch and run `pnpm release:entry` again, which rebuilds the file from master's copy and renumbers the branch's entry above it, carrying its task list over from the branch's last commit and dropping any task master now lists. `pnpm release:entry --check` fails whenever this file is not what the writer would write from the tasks it already lists, so a stale entry is caught before landing; it never reads the board, so it cannot tell that a task is missing.",
   "entries": [
     {
+      "key": 38,
+      "version": "v 2026 Dec 25",
+      "date": "2026-12-25",
+      "branch": "night-crew/1311-start-builds-on-other-providers-and-mode",
+      "tasks": [
+        {
+          "id": 1311,
+          "title": "Start builds on other providers and models (Gemini, OpenRouter, and more)",
+          "date": "2026-12-25"
+        },
+        {
+          "id": 1312,
+          "title": "Render self-review findings as formatted text instead of a wall of text",
+          "date": "2026-12-24"
+        },
+        {
+          "id": 1310,
+          "title": "Start panel: choose provider and model, copy the prompt, and estimate the model size on request",
+          "date": "2026-12-24"
+        },
+        {
+          "id": 1292,
+          "title": "Sessions paging: a row can repeat or be skipped when activity changes between pages",
+          "date": "2026-12-24"
+        },
+        {
+          "id": 1288,
+          "title": "Plans ticket links: two edge cases with unusual ticket keys",
+          "date": "2026-12-24"
+        },
+        {
+          "id": 1275,
+          "title": "Keep a research run's evidence apart from the evidence its source stated",
+          "date": "2026-12-24"
+        },
+        {
+          "id": 934,
+          "title": "Bug: the launcher rewrites a run's request.json in place, so a reader can see an empty file",
+          "date": "2026-12-24"
+        },
+        {
+          "id": 932,
+          "title": "Auto-review: turning it off during a start still lets that run spawn",
+          "date": "2026-12-24"
+        },
+        {
+          "id": 931,
+          "title": "Auto-review: clean up unused worktrees of failed runs after a set time",
+          "date": "2026-12-24"
+        },
+        {
+          "id": 918,
+          "title": "Drawer on a stack-covered layer: Stop and open, Re-read, head SHA, leaving the tables",
+          "date": "2026-12-24"
+        },
+        {
+          "id": 760,
+          "title": "P2.10: Tandem progress lanes",
+          "date": "2026-12-24"
+        },
+        {
+          "id": 759,
+          "title": "P2.9: Stack reports in drawer",
+          "date": "2026-12-24"
+        },
+        {
+          "id": 888,
+          "title": "Bug: \"Resolve conflicts\" confirmation does not show which model will be used",
+          "date": "2026-12-23"
+        },
+        {
+          "id": 878,
+          "title": "Settings: Maintenance section with \"Clean stale reviews, branches, worktrees and sessions\"",
+          "date": "2026-12-23"
+        }
+      ]
+    },
+    {
       "key": 37,
       "version": "v 2026 Dec 23 (12)",
       "date": "2026-12-23",
