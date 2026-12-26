@@ -133,11 +133,12 @@ test('a waiting run: its question on its card and in Next Action, which copies t
   const waiting = (question: string): AgentCell => cellOf({ status: 'needsInput', question, text: 'Needs you', resume: 'claude --resume invented' })
   await withDrawer(waiting('Keep the old retry limit?'), async (page) => {
     const next = page.byKey('copy-next-question')
-    page.patch(waiting('Keep the old limit,\nor the new one?'))
+    page.patch(waiting('Keep the **old** limit,\nor: (a) `5`, or (b) `10`?'))
     assert.equal(page.byKey('copy-next-question'), next, 'the control is the same element across a question-only patch')
+    assert.equal(page.root.querySelector('[data-next-question]')!.querySelectorAll('li').length, 2, 'the question is drawn as a list, and copied as written')
     assert.deepEqual(await page.copyAll(), {
-      'copy-next-question': ['Copy question', 'Keep the old limit,\nor the new one?'],
-      'copy-question': ['Copy question', 'Keep the old limit,\nor the new one?'],
+      'copy-next-question': ['Copy question', 'Keep the **old** limit,\nor: (a) `5`, or (b) `10`?'],
+      'copy-question': ['Copy question', 'Keep the **old** limit,\nor: (a) `5`, or (b) `10`?'],
       'copy-record:waiting': ['Copy consolidation', 'Reviewer 1 raised 2: 1 kept, 1 dropped\n- Reviewer 1, P3 dropped, "Unused import": src/retry.ts:4, The backoff helper uses it.'],
     })
   }, { runs: [runOf({ status: 'needsInput', consolidation })] })

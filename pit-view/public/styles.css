@@ -3032,6 +3032,62 @@ button.agent:hover {
   overflow-wrap: anywhere;
 }
 
+/* a text an agent wrote, set as it was meant to read (richtext.ts): its blocks one gap apart, tighter inside a list */
+.rich-text {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rich-text :is(p, h5, ul, ol, pre, blockquote, hr) {
+  margin: 0;
+}
+
+.rich-text h5 {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.rich-text :is(ul, ol) {
+  padding-left: 22px;
+}
+
+.rich-text li + li,
+.rich-text li > * + * {
+  margin-top: 4px;
+}
+
+.rich-text code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--gray-bg);
+  font-size: 12px;
+}
+
+.rich-text pre {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--gray-bg);
+  white-space: pre-wrap;
+}
+
+.rich-text pre code {
+  padding: 0;
+  background: none;
+}
+
+.rich-text blockquote {
+  padding-left: 10px;
+  border-left: 3px solid var(--line-control);
+  color: var(--muted);
+}
+
+.rich-text hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
 .drawer-label {
   margin: 0;
   color: var(--muted);

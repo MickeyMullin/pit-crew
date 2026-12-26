@@ -35,6 +35,7 @@ import type { OpenReport } from './reportentries.ts'
 import type { ReportPanel } from './reportpanel.ts'
 import { createP3Dialog } from './promptdialog.ts'
 import { createRouterCards } from './routercards.ts'
+import { richText } from './richtext.ts'
 import { getJson, sendRun } from './runapi.ts'
 import { safeHref } from './safeurl.ts'
 import { owningLine, sessionsOfPrRoute } from './sessionline.ts'
@@ -1158,6 +1159,9 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
   // what the fix router sees on this PR comes first: a card for each, which starts its fix or takes the answer to its question (routercards.ts)
   const routerCards = createRouterCards({ token: options.token, router: () => options.router?.() ?? null, say: options.say, changed: () => render() })
 
+  // the question the Next Action section shows, as the run wrote it: what is copied is this, not the words of the elements it is drawn as
+  const askedText = new WeakMap<Element, string>()
+
   const nextPart = (model: DrawerModel, n: number): Keyed | null => model.next.length === 0 && routerCards.parts(n).length === 0 ? null : {
     key: 'next',
     create: () => h('section', { class: 'drawer-section', 'aria-labelledby': 'drawer-next' }),
@@ -1172,12 +1176,14 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
           key: 'next-question',
           // the words change in place, so the control beside them copies what they say at the click
           create: () => {
-            const words = h('span', { 'data-next-question': '' })
-            return h('p', { class: 'drawer-question' }, words, copyTextButton('question', () => words.textContent ?? '', 'copy-next-question', options.say))
+            const words = h('div', { 'data-next-question': '' })
+            return h('div', { class: 'drawer-question' }, words, copyTextButton('question', () => askedText.get(words) ?? '', 'copy-next-question', options.say))
           },
           update: (node) => {
             const words = node.querySelector<HTMLElement>('[data-next-question]')
-            if (words !== null) setText(words, question)
+            if (words === null || askedText.get(words) === question) return
+            askedText.set(words, question)
+            words.replaceChildren(richText(question))
           },
         })
       }
@@ -1500,7 +1506,7 @@ export const createDrawer = (options: DrawerOptions): Drawer => {
       const waiting = model.waiting
       return h('section', { class: 'drawer-section drawer-card drawer-waiting', 'aria-labelledby': 'drawer-waiting-title' },
         h('h3', { id: 'drawer-waiting-title', class: 'drawer-section-title' }, 'Waiting for your answer'),
-        waiting === null ? null : h('p', { class: 'drawer-question' }, waiting.question, copyTextButton('question', waiting.question, 'copy-question', options.say)),
+        waiting === null ? null : h('div', { class: 'drawer-question' }, richText(waiting.question), copyTextButton('question', waiting.question, 'copy-question', options.say)),
         waiting === null ? null : jumpedDetail(waiting.jumped),
         waiting === null ? null : extraDetail(waiting.extra, 'waiting'),
         waiting === null ? null : modelsDetail(waiting.models),
