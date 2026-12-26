@@ -2,13 +2,14 @@
 // the pure half of a build (section 13 of DESIGN.md, Builds): the strict reading of result.json, the branch the template makes, the model a start runs on, the brief and what a session that goes on is handed, its command line, and what the notes say. Everything named is invented
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { answerWords, branchNameOf, briefText, buildArgs, buildHermesTurns, buildInvocation, chooseBuildModel, doneNote, endedNote, instructionsText, parseBuildResult, questionNote, sizeFamilies, slugOf, startNote } from '../src/build.ts'
+import { answerWords, branchNameOf, briefText, buildArgs, buildHermesTurns, buildInvocation, chooseBuildModel, createOnlyHooks, doneNote, endedNote, instructionsText, parseBuildResult, questionNote, sizeFamilies, slugOf, startNote } from '../src/build.ts'
 import type { BriefInput, BuildPlace } from '../src/build.ts'
 import { defaultBranchTemplate, defaultConfig } from '../src/config.ts'
 import type { Config } from '../src/config.ts'
 import { suggestedModels } from '../src/dispatch.ts'
-import { hermesMaxTurns } from '../src/launcher.ts'
+import { hermesMaxTurns, shellWord } from '../src/launcher.ts'
 import type { LaunchSpec } from '../src/launcher.ts'
+import { resolveModels } from '../src/models.ts'
 
 const branch = 'feat/invented-search-0302'
 const result = { schema: 'pit-crew/build-result@1', command: 'build-item', status: 'done', branch, pr: 12, handoff: '/runs/7/HANDOFF.md', summary: 'Built it.', question: null, error: null }
@@ -106,6 +107,12 @@ test('Gemini and OpenRouter have neither sizes nor an agent model: the pick, the
   assert.match((chooseBuildModel(withModels({ registry, slots: { build: 'gem-a' } }), 'claude', null) as { notice: string }).notice, /The build slot names a model of Gemini, so Claude runs/)
 })
 
+test('every Gemini and OpenRouter model Pit View ships has had a real build of its own', () => {
+  // each was seen to push its branch and open its PR in a real build. A model added to the built-in registry is added here once it has been too
+  const proven = ['deepseek-flash', 'kimi-code', 'qwen-coder-flash', 'gemini-4-neon-medium', 'gemini-4-carbon-medium', 'gemini-4-hydrogen-medium']
+  assert.deepEqual(resolveModels(undefined).registry.filter((entry) => entry.runner === 'agy' || entry.runner === 'hermes').map((entry) => entry.id), proven)
+})
+
 const input: BriefInput = {
   task: { id: 41, title: 'Invented search', kind: 'work', body: 'Find near misses.\n', url: 'https://board.example.test/tasks/41' },
   checklist: [{ text: 'Finds one', checked: false }, { text: 'Reads two', checked: true }],
@@ -197,7 +204,9 @@ test('a Hermes build is asked in its prompt file alone, by the prompt file\'s pa
   assert.match(asked, /\nbuild-item 41 --extra-instructions --emit-json=\/runs\/7\n$/)
   // its profile has no such skill, so the request is never the slash form
   assert.doesNotMatch(asked, /\/build-item 41/)
-  for (const part of ['GIT_CONFIG_COUNT=2 git commit', 'GIT_CONFIG_COUNT=2 git push origin HEAD:refs/heads/<branch>', 'git ls-remote --heads origin <branch>']) assert.ok(asked.includes(part), part)
+  for (const part of ['GIT_CONFIG_COUNT=2 git commit', `GIT_CONFIG_KEY_2=core.hooksPath GIT_CONFIG_VALUE_2=${shellWord(createOnlyHooks)} git push origin HEAD:refs/heads/<branch>`]) assert.ok(asked.includes(part), part)
+  // a check made before the push is no guard, since the branch can be made in between
+  assert.doesNotMatch(asked, /ls-remote/)
   const resumed = buildInvocation('hermes', spec, { sessionId: 'h-1', words: answerWords('The first.') })
   assert.deepEqual([value(resumed.args, '--resume'), value(resumed.args, '--max-turns')], ['h-1', String(buildHermesTurns)])
   // a Hermes that runs through its gateway refuses the flag, and the session's folder is the one it goes on in

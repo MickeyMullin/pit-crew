@@ -1,0 +1,22 @@
+#!/bin/sh
+# lets a push only create branches (section 13 of DESIGN.md, Builds, On OpenRouter), for a shell that refuses the create-only lease because it is a force flag. git hands this hook each ref with the commit origin has it at, read on the push's own connection, and origin takes the push only while that still holds. So a branch that is not there now is created or the push fails, however late someone else makes it, and one that is there is refused here. The repository's own pre-push hook runs after it, on the same input and without this folder
+set -eu
+
+refs=$(cat; echo .)
+refs=${refs%.}
+
+printf '%s' "$refs" | while read -r _local _local_sha ref sha; do
+  case $sha in
+    *[!0]*)
+      echo "pit-view: $ref is on origin already, and this push may only create it" >&2
+      exit 1
+      ;;
+  esac
+done
+
+# the first two entries are the launcher's credentials; the third is what names this folder
+GIT_CONFIG_COUNT=2
+export GIT_CONFIG_COUNT
+own=$(git rev-parse --git-path hooks/pre-push)
+[ -x "$own" ] || exit 0
+printf '%s' "$refs" | "$own" "$@"

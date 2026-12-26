@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { StartProvider, StartView } from '../src/startpanel.ts'
 import { ask } from './api-world.ts'
-import { body, constraints, page, post, startBuild, startBuilds } from './build-world.ts'
+import { body, constraints, page, plantKey, post, startBuild, startBuilds } from './build-world.ts'
 import type { BuildWorld } from './build-world.ts'
 import { waitFor } from './helpers.ts'
 
@@ -70,6 +70,17 @@ test('the panel opens on Gemini when the build slot names a model of it that can
   await withPanel({ config: { models: gemini }, runners: { agy: 'agy is not installed' } }, async (built) => {
     const view = await viewOf(built)
     assert.deepEqual([view.runner, of(view, 'agy').problem], ['claude', 'agy is not installed'])
+  })
+})
+
+test('two OpenRouter entries with one model name and different providers are told apart: the panel picks the slot\'s, and starting it runs through that provider', async () => {
+  const registry = [{ id: 'near', runner: 'hermes', provider: 'provider-a', model: 'maker/model-a' }, { id: 'far', runner: 'hermes', provider: 'provider-b', model: 'maker/model-a' }]
+  await withPanel({ config: { models: { registry, slots: { build: 'far' } } } }, async (built) => {
+    const { pick } = of(await viewOf(built), 'hermes')
+    assert.deepEqual([pick.value, pick.source], ['far', 'slot'])
+    await plantKey(built.home, 'sk-or-v1-PLANTEDinventedinventedinvented')
+    const build = await startBuild(built.server, { runner: 'hermes', model: pick.value })
+    assert.deepEqual([build.model, build.provider], ['maker/model-a', 'provider-b'])
   })
 })
 

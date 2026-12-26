@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import type { BuildView } from '../src/buildstore.ts'
 import type { HeldKeys, KeyHolder } from '../src/keyholder.ts'
 import { minute } from '../src/time.ts'
-import { body, briefOf, buildBranch, buildDir, buildPr, buildsOf, finish, git, handoffText, itemOf, leaveHandoff, post, questionResult, resultOf, startBuild, startBuilds, told } from './build-world.ts'
+import { body, briefOf, buildBranch, buildDir, buildPr, buildsOf, finish, git, handoffText, itemOf, leaveHandoff, plantKey, post, questionResult, resultOf, startBuild, startBuilds, told } from './build-world.ts'
 import type { BuildWorld } from './build-world.ts'
 import { fakeLaunch, waitFor } from './helpers.ts'
 
@@ -33,12 +33,6 @@ const memoryHolder = (): KeyHolder & { kept: Map<string, HeldKeys> } => {
     fetch: async (name) => kept.get(name) ?? null,
     release: async (name) => void kept.delete(name),
   } as KeyHolder & { kept: Map<string, HeldKeys> }
-}
-
-const plantKey = async (home: string, key: string): Promise<void> => {
-  const dir = join(home, '.hermes', 'profiles', 'pitview')
-  await mkdir(dir, { recursive: true })
-  await writeFile(join(dir, '.env'), `OPENROUTER_API_KEY=${key}\n`, { mode: 0o600 })
 }
 
 type Runners = BuildWorld & { holder: ReturnType<typeof memoryHolder> }

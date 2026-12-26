@@ -44,10 +44,10 @@ export type StartView = {
 const providerChoices = (config: Pick<Config, 'models' | 'agent'>, runner: RunRunner, size: SuggestedModel | null, estimate: SuggestedModel | null): Pick<StartProvider, 'models' | 'pick'> | null => {
   const own = resolveModels(config.models).registry.filter((entry) => entry.runner === runner)
   const models: StartModel[] = own.map((entry) => ({ value: entry.id, label: entry.id === entry.model ? entry.id : `${entry.id} (${entry.model})` }))
-  // what a start would have to be told to run this model: its registry id, else its name where that alone is taken as a model, else null
-  const valueOf = (model: string | null): string | null => {
+  // what a start would have to be told to run this model: its registry id, else its name where that alone is taken as a model, else null. A Hermes model is the entry's provider and name together, since two entries may run one name through different providers
+  const valueOf = ({ model, provider }: BuildModel): string | null => {
     if (model === null) return null
-    const listed = own.find((entry) => entry.model === model)
+    const listed = own.find((entry) => entry.model === model && (provider === undefined || entry.provider === provider))
     if (listed !== undefined) return listed.id
     const named = chooseBuildModel(config, runner, null, model)
     return !('problem' in named) && named.model === model ? model : null
@@ -57,13 +57,13 @@ const providerChoices = (config: Pick<Config, 'models' | 'agent'>, runner: RunRu
   }
   const ruled = chooseBuildModel(config, runner, size)
   if ('problem' in ruled) return null
-  const value = valueOf(ruled.model)
+  const value = valueOf(ruled)
   offer(value, ruled.model)
   const byRules: StartPick = { value, source: ruled.source, notice: ruled.notice }
   if (estimate === null) return { models, pick: byRules }
   if (runner !== 'claude' && runner !== 'codex') return { models, pick: { ...byRules, notice: `The estimate is ${estimate}, and a size names no ${buildLabels[runner]} model, so the model is the one a start would choose without the estimate.` } }
   const sized = chooseBuildModel(config, runner, estimate) as BuildModel
-  const sizedValue = sized.source === 'size' ? valueOf(sized.model) : null
+  const sizedValue = sized.source === 'size' ? valueOf(sized) : null
   if (sizedValue === null) return { models, pick: { ...byRules, notice: `The registry has no ${buildLabels[runner]} model of the estimated size (${estimate}: ${sizeFamilies[runner][estimate]}), so the model is the one a start would choose without the estimate.` } }
   offer(sizedValue, sized.model)
   return { models, pick: { value: sizedValue, source: 'estimate', notice: null } }

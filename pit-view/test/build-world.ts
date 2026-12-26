@@ -114,6 +114,13 @@ export const startBuilds = async ({ config = {}, work = {}, runner = fixtureRunn
   }
 }
 
+// the OpenRouter key the Hermes profile of a temp home holds, without which no Hermes build starts
+export const plantKey = async (home: string, key: string): Promise<void> => {
+  const dir = join(home, '.hermes', 'profiles', 'pitview')
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, '.env'), `OPENROUTER_API_KEY=${key}\n`, { mode: 0o600 })
+}
+
 export const page = (server: PitServer): Record<string, string> => ({ 'X-Pit-View-Token': server.token, Origin: server.url })
 export const body = <T>(answer: Answer): T => JSON.parse(answer.body) as T
 export const post = (server: PitServer, path: string, sent?: unknown): Promise<Answer> => ask(server.port, 'POST', path, page(server), sent === undefined ? undefined : JSON.stringify(sent))

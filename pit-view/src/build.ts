@@ -1,9 +1,10 @@
 // src/build.ts
 // a build of a work item, the pure half (section 13 of DESIGN.md, Builds): the brief its session is handed, the branch it works on, the model it runs on, its command line, and the strict reading of the result.json it leaves. The runner is src/builds.ts and the rows are src/buildstore.ts
+import { fileURLToPath } from 'node:url'
 import { defaultBranchTemplate } from './config.ts'
 import type { AgentSettings, Config, RunnerName, RunRunner, WorkSettings } from './config.ts'
 import type { DispatchTask, SuggestedModel } from './dispatch.ts'
-import { agyDirArgs, contextInvocation, extraInstructionsFlag, hermesInvocation, isHttpUrl, requestText, resumeInvocation, runners } from './launcher.ts'
+import { agyDirArgs, contextInvocation, extraInstructionsFlag, hermesInvocation, isHttpUrl, requestText, resumeInvocation, runners, shellWord } from './launcher.ts'
 import type { Invocation, LaunchSpec, Parsed } from './launcher.ts'
 import { resolveModels } from './models.ts'
 import type { ModelEntry } from './models.ts'
@@ -246,14 +247,15 @@ export const buildArgs = (dispatchId: number): string[] => [String(dispatchId), 
 // a build takes far more tool turns than a review, and buildTimeoutMs ends one that goes on too long, so this only stops a session that never ends by itself
 export const buildHermesTurns = 600
 
-// what a Hermes session is asked. Its profile holds skills of its own, and no build-item among them, so the request names the prompt file where the others name the skill. Its shell turns git's hooks off and refuses every command with a force flag, create-only leases too, so it is told how to run the repository's hooks and how to make the first push
+// what a Hermes session is asked. Its profile holds skills of its own, and no build-item among them, so the request names the prompt file where the others name the skill. Its shell turns git's hooks off and refuses every command with a force flag, create-only leases too, so it is told how to run the repository's hooks, and to make the first push under a pre-push hook that lets it only create the branch (hooks/create-only/pre-push), which origin holds it to as it does the lease. The hook's folder is looked for first, since git runs no hook at all from one that is missing
+export const createOnlyHooks = fileURLToPath(new URL('../hooks/create-only', import.meta.url))
 export const hermesBuildRequest = (spec: Pick<LaunchSpec, 'command' | 'args' | 'runDir' | 'home'>): string => [
   `Read ${spec.home}/agents/prompts/build/build-item.md in full and follow it exactly: it is the whole specification of the command below.`,
   '',
   'Two things about your shell that the file does not know:',
   '',
   '- Git hooks are turned off in it. Start every `git commit` and every `git push` with `GIT_CONFIG_COUNT=2`, as in `GIT_CONFIG_COUNT=2 git commit -F <file>`, so that the repository\'s own hooks run.',
-  '- It refuses any command with a force flag, the create-only lease of the first push included. For the first push, once `git ls-remote --heads origin <branch>` prints nothing, push plainly instead: `GIT_CONFIG_COUNT=2 git push origin HEAD:refs/heads/<branch>`. A plain push never rewrites a branch. When it is refused, stop as the file says.',
+  '- It refuses any command with a force flag, the create-only lease of the first push included. Where the file gives that lease, run this exact command instead, the branch filled in: `' + `test -x ${shellWord(`${createOnlyHooks}/pre-push`)} && GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_2=core.hooksPath GIT_CONFIG_VALUE_2=${shellWord(createOnlyHooks)} git push origin HEAD:refs/heads/<branch>` + '`. It creates the branch or fails, as the lease does, and it runs the repository\'s own pre-push hook too. When it says that the branch is on origin already, or is refused in any other way, stop as the file says, and never push the branch without it. Only where the file has you push plainly, to a branch an earlier session of this build has pushed, is it `GIT_CONFIG_COUNT=2 git push origin HEAD:refs/heads/<branch>`.',
   '',
   'Run this invocation:',
   '',
