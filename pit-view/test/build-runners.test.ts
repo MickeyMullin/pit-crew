@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import type { BuildView } from '../src/buildstore.ts'
 import type { HeldKeys, KeyHolder } from '../src/keyholder.ts'
 import { minute } from '../src/time.ts'
-import { body, briefOf, buildBranch, buildDir, buildPr, buildsOf, finish, git, handoffText, itemOf, leaveHandoff, plantKey, post, questionResult, resultOf, startBuild, startBuilds, told } from './build-world.ts'
+import { body, briefOf, buildBranch, buildDir, buildPr, buildsOf, finish, git, handoffText, itemOf, leaveHandoff, plantKey, post, proveModel, questionResult, resultOf, startBuild, startBuilds, told } from './build-world.ts'
 import type { BuildWorld } from './build-world.ts'
 import { fakeLaunch, waitFor } from './helpers.ts'
 
@@ -43,6 +43,8 @@ const withRunners = async (options: Parameters<typeof startBuilds>[0], run: (wor
   const world = await startBuilds({ ...options, config: { models, ...options?.config }, launch })
   try {
     await plantKey(world.home, launchKey)
+    for (const { runner, provider, model } of models.registry) if (runner === 'hermes') proveModel(world.home, runner, model, provider)
+    for (const { runner, model } of models.registry) if (runner === 'agy') proveModel(world.home, runner, model)
     // the world's server getter follows a restart, so it is passed on as it is
     await run(Object.assign(Object.create(world) as BuildWorld, { holder }))
   } finally {

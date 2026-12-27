@@ -138,14 +138,15 @@ test('the page starts, reads, answers, and stops a build with the requests the r
   try {
     await startBuild('page-token', 1501, 'codex')
     await startBuild('page-token', 1501, 'claude', 'opus')
+    await startBuild('page-token', 1501, 'hermes', 'router-new', true)
     await readBuilds(1501)
     await answerBuild('page-token', 5, '  Yes, below. ')
     await stopBuild('page-token', 5)
   } finally {
     browser.restore()
   }
-  assert.deepEqual(asked.map(({ method, url, token }) => [method, url, token]), [['POST', '/api/work/1501/start', 'page-token'], ['POST', '/api/work/1501/start', 'page-token'], ['GET', '/api/work/1501/builds', null], ['POST', '/api/builds/5/answer', 'page-token'], ['POST', '/api/builds/5/stop', 'page-token']])
-  assert.deepEqual([asked[0]!.body, asked[1]!.body, asked[3]!.body], [{ runner: 'codex' }, { runner: 'claude', model: 'opus' }, { answer: 'Yes, below.' }])
+  assert.deepEqual(asked.map(({ method, url, token }) => [method, url, token]), [['POST', '/api/work/1501/start', 'page-token'], ['POST', '/api/work/1501/start', 'page-token'], ['POST', '/api/work/1501/start', 'page-token'], ['GET', '/api/work/1501/builds', null], ['POST', '/api/builds/5/answer', 'page-token'], ['POST', '/api/builds/5/stop', 'page-token']])
+  assert.deepEqual([asked[0]!.body, asked[1]!.body, asked[2]!.body, asked[4]!.body], [{ runner: 'codex' }, { runner: 'claude', model: 'opus' }, { runner: 'hermes', model: 'router-new', trial: true }, { answer: 'Yes, below.' }])
 })
 
 test('a build on Gemini or OpenRouter is named so, and only a session nothing scans carries its resume command here', () => {

@@ -40,7 +40,7 @@ const laterColumns: Record<string, string[]> = {
   router_prs: ['repo', 'pr_number', 'rounds', 'ready_head', 'ready_tries', 'updated_at'],
   run_starts: ['run_id', 'repo', 'pr_number', 'head_sha', 'base', 'viewer', 'created_at'],
   // version 14's: the builds of work items
-  builds: ['id', 'repo', 'dispatch_url', 'dispatch_id', 'actor', 'kind', 'continues', 'runner', 'model', 'model_source', 'model_notice', 'size', 'status', 'branch', 'base', 'base_sha', 'worktree', 'dir', 'brief', 'session_id', 'pid', 'pid_started_at', 'started_at', 'finished_at', 'pr_number', 'summary', 'question', 'answer', 'note', 'cost_usd', 'outbox', 'review_wanted', 'review_run', 'review_note', 'provider'],
+  builds: ['id', 'repo', 'dispatch_url', 'dispatch_id', 'actor', 'kind', 'continues', 'runner', 'model', 'model_source', 'model_notice', 'size', 'status', 'branch', 'base', 'base_sha', 'worktree', 'dir', 'brief', 'session_id', 'pid', 'pid_started_at', 'started_at', 'finished_at', 'pr_number', 'summary', 'question', 'answer', 'note', 'cost_usd', 'outbox', 'review_wanted', 'review_run', 'review_note', 'provider', 'pr_seen'],
   // version 15's: when each statement of work was last read
   sheet_reads: ['source_id', 'read_at'],
   // version 16's: the queue log

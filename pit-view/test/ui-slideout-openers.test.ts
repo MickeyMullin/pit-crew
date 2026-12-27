@@ -479,7 +479,7 @@ test('Work item page: a PR in Delivery has focus again when the PR drawer closes
 
 // what GET /api/work/2/start answers, for an invented item
 const startView = {
-  id: 2, title: 'Invented start', size: null, runner: 'claude', estimate: null, prompt: 'Invented prompt',
+  id: 2, title: 'Invented start', size: null, runner: 'claude', trials: [], estimate: null, prompt: 'Invented prompt',
   providers: [{ runner: 'claude', label: 'Claude', problem: null, models: [{ value: 'sonnet', label: 'sonnet' }], pick: { value: 'sonnet', source: 'slot', notice: null } }],
 }
 

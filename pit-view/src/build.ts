@@ -8,6 +8,7 @@ import { agyDirArgs, contextInvocation, extraInstructionsFlag, hermesInvocation,
 import type { Invocation, LaunchSpec, Parsed } from './launcher.ts'
 import { resolveModels } from './models.ts'
 import type { ModelEntry } from './models.ts'
+import type { FinishedOn } from './buildstore.ts'
 import { buildLabels } from './providers.ts'
 import { localDateOf } from './time.ts'
 
@@ -125,10 +126,30 @@ const isSized = (runner: RunRunner): runner is RunnerName => runner === 'claude'
 // what a build runs of a registry entry
 const entryModel = (entry: ModelEntry): Pick<BuildModel, 'model' | 'provider'> => ({ model: entry.model, ...(entry.runner === 'hermes' ? { provider: entry.provider } : {}) })
 
+// the Gemini and OpenRouter models a real build was seen to finish on, with its branch pushed and its PR open, before Pit View shipped them: what each runs, never its registry id, which the owner may give to another model
+export const provenModels: readonly FinishedOn[] = [
+  { runner: 'hermes', provider: 'openrouter', model: '~deepseek/deepseek-flash-latest' },
+  { runner: 'hermes', provider: 'openrouter', model: 'moonshotai/kimi-k2.7-code' },
+  { runner: 'hermes', provider: 'openrouter', model: 'qwen/qwen3-coder-flash' },
+  { runner: 'agy', provider: null, model: 'gemini-4-neon-medium' },
+  { runner: 'agy', provider: null, model: 'gemini-4-carbon-medium' },
+  { runner: 'agy', provider: null, model: 'gemini-4-hydrogen-medium' },
+]
+
+// whether a registry entry may be offered for a build
+export type Proven = (entry: ModelEntry) => boolean
+// any model of Claude and Codex, as the owner asked; one of Gemini or OpenRouter once a real build on just that has finished, before it shipped or, by finished, in this store. OpenRouter's is the provider and the model together, and agy is told the model alone
+export const provenBy = (finished: readonly FinishedOn[]): Proven => {
+  const seen = [...provenModels, ...finished]
+  return (entry) => isSized(entry.runner) || seen.some(({ runner, model, provider }) => runner === entry.runner && model === entry.model && (runner !== 'hermes' || provider === entry.provider))
+}
+// a trial build is how a model gets its first, so it takes any the owner names
+export const anyModel: Proven = () => true
+
 const agentModel = (agent: AgentSettings, runner: RunnerName): string | null => runner === 'claude' ? agent.claudeModel : agent.codexModel ?? null
 
-// the pick, a registry id or for Claude a family's name, wins, then the task's size, then the build slot, then the agent settings. A size is a family: the slot's own model when it is of it, else the registry's first of the provider; Claude takes the family's name as it is, and Codex, which has no such alias, goes on to the slot and says so. A slot on the other provider cannot name a model for this one, so the agent settings do. Gemini and OpenRouter have neither: a size names no model of theirs, and the agent settings none, so the slot is followed by the registry's first entry of the runner, and a registry with none has nothing to run
-export const chooseBuildModel = (config: Pick<Config, 'models' | 'agent'>, runner: RunRunner, size: SuggestedModel | null, picked: string | null = null): BuildModel | { problem: string } => {
+// the pick, a registry id or for Claude a family's name, wins, then the task's size, then the build slot, then the agent settings. A size is a family: the slot's own model when it is of it, else the registry's first of the provider; Claude takes the family's name as it is, and Codex, which has no such alias, goes on to the slot and says so. A slot on the other provider cannot name a model for this one, so the agent settings do. Gemini and OpenRouter have neither: a size names no model of theirs, and the agent settings none, so the slot is followed by the registry's first entry of the runner, and a registry with none has nothing to run. Theirs are taken only when proven, whether picked, the slot's, or the registry's
+export const chooseBuildModel = (config: Pick<Config, 'models' | 'agent'>, runner: RunRunner, size: SuggestedModel | null, picked: string | null = null, proven: Proven = provenBy([])): BuildModel | { problem: string } => {
   const { registry, slots } = resolveModels(config.models)
   const own = (entry: ModelEntry): boolean => entry.runner === runner
   if (picked !== null) {
@@ -136,12 +157,19 @@ export const chooseBuildModel = (config: Pick<Config, 'models' | 'agent'>, runne
     // Claude takes a family's name with no entry for it, so the page can offer the model a size means
     if (entry === undefined && runner === 'claude' && Object.values(sizeFamilies.claude).includes(picked)) return { model: picked, source: 'picked', notice: null }
     if (entry === undefined) return { problem: `${picked} is not in the model registry` }
-    return own(entry) ? { ...entryModel(entry), source: 'picked', notice: null } : { problem: `${picked} runs on ${entry.runner}, not ${runner}` }
+    if (!own(entry)) return { problem: `${picked} runs on ${entry.runner}, not ${runner}` }
+    return proven(entry) ? { ...entryModel(entry), source: 'picked', notice: null } : { problem: `no build on ${picked} has finished yet, so only a trial build can be started on it` }
   }
   if (!isSized(runner)) {
-    const entry = [slots.build, ...registry].find(own)
-    if (entry === undefined) return { problem: `the model registry has no ${buildLabels[runner]} model` }
-    return { ...entryModel(entry), source: own(slots.build) ? 'slot' : 'registry', notice: size === null ? null : `Dispatch suggests a ${size} model, and a size names no ${buildLabels[runner]} model.` }
+    const listed = [slots.build, ...registry].filter(own)
+    if (listed.length === 0) return { problem: `the model registry has no ${buildLabels[runner]} model` }
+    const entry = listed.find(proven)
+    if (entry === undefined) return { problem: `no build on a ${buildLabels[runner]} model of the registry has finished yet, so only a trial build can be started on one` }
+    const notices = [
+      ...(size === null ? [] : [`Dispatch suggests a ${size} model, and a size names no ${buildLabels[runner]} model.`]),
+      ...(own(slots.build) && !proven(slots.build) ? [`The build slot names ${slots.build.id}, and no build on it has finished yet.`] : []),
+    ]
+    return { ...entryModel(entry), source: entry === slots.build ? 'slot' : 'registry', notice: notices.length === 0 ? null : notices.join(' ') }
   }
   let notice: string | null = null
   if (size !== null) {

@@ -70,7 +70,7 @@ let view: View | null = null
 
 const popover = createWorkPopover(document)
 // the Start panel, whose Start is sendStart below
-const startPanel = createStartPanel(document, { token, say, start: (id, runner, model) => void sendStart(id, runner, model) })
+const startPanel = createStartPanel(document, { token, say, start: (id, runner, model, trial) => void sendStart(id, runner, model, trial) })
 
 const loadState = (text: string): HTMLElement => h('p', { class: 'load-state', role: 'status' }, text)
 
@@ -233,11 +233,11 @@ const openForm = (anchor: HTMLElement, number: number, mode: FormMode): void => 
 }
 
 // a start, an answer, or a stop, one at a time; the page reads the item again once it has ended
-const sendStart = async (id: number, runner: BuildRunner, model: string | null): Promise<void> => {
+const sendStart = async (id: number, runner: BuildRunner, model: string | null, trial: boolean): Promise<void> => {
   if (build.start?.runner != null) return
   build.start = { id, runner, error: '' }
   draw()
-  const answer = await startBuild(token, id, runner, model)
+  const answer = await startBuild(token, id, runner, model, trial)
   build.start = answer.ok ? null : { id, runner: null, error: failText(answer) }
   await reload()
   if (answer.ok) say(`The build has started in ${labelOf(runner)}`)

@@ -4,9 +4,10 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { StartProvider, StartView } from '../src/startpanel.ts'
 import { ask } from './api-world.ts'
-import { body, constraints, page, plantKey, post, startBuild, startBuilds } from './build-world.ts'
+import { body, constraints, finish, leaveHandoff, page, plantKey, post, proveModel, questionResult, resultOf, startBuild, startBuilds } from './build-world.ts'
 import type { BuildWorld } from './build-world.ts'
-import { waitFor } from './helpers.ts'
+import { fixtureRunner, waitFor } from './helpers.ts'
+import type { FakeRunner } from './helpers.ts'
 
 const withPanel = async (options: Parameters<typeof startBuilds>[0], run: (world: BuildWorld) => Promise<void>): Promise<void> => {
   const world = await startBuilds(options)
@@ -59,8 +60,12 @@ test('the panel opens on the provider of the build slot the owner set, and on th
 
 test('the panel opens on Gemini when the build slot names a model of it that can run, and else on the agent settings\' provider; a provider with no model in the registry is not offered, and an estimate picks nothing for one without sizes', async () => {
   const gemini = { registry: [...luna.registry, { id: 'gem-a', runner: 'agy', provider: 'google', model: 'gem-a-high' }, { id: 'gem-b', runner: 'agy', provider: 'google', model: 'gem-b-high' }], slots: { build: 'gem-b' } }
+  const proven = async (built: BuildWorld): Promise<StartView> => {
+    for (const model of ['gem-a-high', 'gem-b-high']) proveModel(built.home, 'agy', model)
+    return viewOf(built)
+  }
   await withPanel({ config: { models: gemini } }, async (built) => {
-    const view = await viewOf(built)
+    const view = await proven(built)
     assert.deepEqual([view.runner, view.providers.map((each) => each.runner), of(view, 'agy').pick], ['agy', ['claude', 'codex', 'agy'], { value: 'gem-b', source: 'slot', notice: null }])
     const estimated = body<StartView>(await post(built.server, '/api/work/1001/estimate'))
     assert.deepEqual([of(estimated, 'agy').pick.value, of(estimated, 'agy').pick.source], ['gem-b', 'slot'])
@@ -68,7 +73,7 @@ test('the panel opens on Gemini when the build slot names a model of it that can
     assert.equal(of(estimated, 'claude').pick.source, 'estimate')
   })
   await withPanel({ config: { models: gemini }, runners: { agy: 'agy is not installed' } }, async (built) => {
-    const view = await viewOf(built)
+    const view = await proven(built)
     assert.deepEqual([view.runner, of(view, 'agy').problem], ['claude', 'agy is not installed'])
   })
 })
@@ -76,6 +81,7 @@ test('the panel opens on Gemini when the build slot names a model of it that can
 test('two OpenRouter entries with one model name and different providers are told apart: the panel picks the slot\'s, and starting it runs through that provider', async () => {
   const registry = [{ id: 'near', runner: 'hermes', provider: 'provider-a', model: 'maker/model-a' }, { id: 'far', runner: 'hermes', provider: 'provider-b', model: 'maker/model-a' }]
   await withPanel({ config: { models: { registry, slots: { build: 'far' } } } }, async (built) => {
+    for (const provider of ['provider-a', 'provider-b']) proveModel(built.home, 'hermes', 'maker/model-a', provider)
     const { pick } = of(await viewOf(built), 'hermes')
     assert.deepEqual([pick.value, pick.source], ['far', 'slot'])
     await plantKey(built.home, 'sk-or-v1-PLANTEDinventedinventedinvented')
@@ -83,6 +89,80 @@ test('two OpenRouter entries with one model name and different providers are tol
     assert.deepEqual([build.model, build.provider], ['maker/model-a', 'provider-b'])
   })
 })
+
+const fresh = { registry: [
+  ...luna.registry,
+  { id: 'gem-new', runner: 'agy', provider: 'google', model: 'gem-new-high' },
+  { id: 'kimi-code', runner: 'hermes', provider: 'openrouter', model: 'moonshotai/kimi-k2.7-code' },
+  { id: 'near', runner: 'hermes', provider: 'provider-a', model: 'maker/model-a' },
+  { id: 'far', runner: 'hermes', provider: 'provider-b', model: 'maker/model-a' },
+], slots: { build: 'near' } }
+
+test('a Gemini or OpenRouter model no build has finished on is not offered, picked, or started, though the build slot names it; the panel lists it as a trial', () => withPanel({ config: { models: fresh }, runners: { agy: 'agy is signed out' } }, async (built) => {
+  await plantKey(built.home, 'sk-or-v1-PLANTEDinventedinventedinvented')
+  const view = await viewOf(built)
+  // Gemini has only an unproven model, so it is no provider here, and the slot's unproven one neither opens the panel nor is picked
+  assert.deepEqual([view.runner, view.providers.map((each) => each.runner)], ['claude', ['claude', 'codex', 'hermes']])
+  assert.deepEqual([of(view, 'hermes').models.map((model) => model.value), of(view, 'hermes').pick], [['kimi-code'], { value: 'kimi-code', source: 'registry', notice: 'The build slot names near, and no build on it has finished yet.' }])
+  assert.deepEqual(view.trials.map(({ runner, label, value, model }) => [runner, label, value, model]), [
+    ['agy', 'Gemini', 'gem-new', 'gem-new (gem-new-high)'], ['hermes', 'OpenRouter', 'near', 'near (maker/model-a)'], ['hermes', 'OpenRouter', 'far', 'far (maker/model-a)'],
+  ])
+  assert.equal(view.trials[0]!.problem, 'agy is signed out')
+  // the start holds to it too, whatever a page read before
+  const refused = await post(built.server, '/api/work/1001/start', { runner: 'hermes', model: 'near' })
+  assert.deepEqual([refused.status, /no build on near has finished yet, so only a trial build can be started on it\. Nothing was started/.test(refused.body)], [422, true])
+  for (const sent of [{ runner: 'hermes', trial: true }, { runner: 'hermes', model: 'near', trial: 'yes' }]) assert.equal((await post(built.server, '/api/work/1001/start', sent)).status, 400)
+  assert.deepEqual([built.launch.children.length, built.world.tasks.get(1001)!.claims.length], [0, 0])
+  // left to the rules, it runs the proven one
+  assert.equal((await startBuild(built.server, { runner: 'hermes' })).model, 'moonshotai/kimi-k2.7-code')
+}))
+
+test('a runner with only unproven models is refused when the model is left to the rules', () => withPanel({ config: { models: fresh } }, async (built) => {
+  const refused = await post(built.server, '/api/work/1001/start', { runner: 'agy' })
+  assert.deepEqual([refused.status, /no build on a Gemini model of the registry has finished yet/.test(refused.body)], [422, true])
+  assert.equal(built.world.tasks.get(1001)!.claims.length, 0)
+}))
+
+test('a trial build that finishes has its model offered from then on, on the provider it ran through alone, and after a restart; one that only asks a question proves nothing until its answer finishes', () => withPanel({ config: { models: fresh } }, async (built) => {
+  await plantKey(built.home, 'sk-or-v1-PLANTEDinventedinventedinvented')
+  const offered = async (): Promise<(string | null)[]> => of(await viewOf(built), 'hermes').models.map((model) => model.value)
+  const trial = await startBuild(built.server, { runner: 'hermes', model: 'far', trial: true })
+  assert.deepEqual([trial.model, trial.provider, trial.modelSource, /^A trial build/.test(trial.modelNotice!)], ['maker/model-a', 'provider-b', 'picked', true])
+  assert.deepEqual(await offered(), ['kimi-code'])
+  await finish(built, trial.id, questionResult('An invented question?'))
+  assert.deepEqual(await offered(), ['kimi-code'])
+  const next = body<{ id: number }>(await post(built.server, `/api/builds/${trial.id}/answer`, { answer: 'Go on.' }))
+  assert.equal((await finish(built, next.id, resultOf({ handoff: await leaveHandoff(built.home, next.id) }))).status, 'done')
+  assert.deepEqual(await offered(), ['kimi-code', 'far'])
+  const view = await viewOf(built)
+  assert.deepEqual(view.trials.map((each) => each.value), ['gem-new', 'near'])
+  await built.server.close()
+  await built.restart()
+  await built.server.work?.refresh()
+  assert.deepEqual(await offered(), ['kimi-code', 'far'])
+}))
+
+test('a trial whose PR GitHub could not show is done on its own word, which does not have its model offered', async () => {
+  const github = fixtureRunner()
+  let down = false
+  const runner: FakeRunner = { ...github, runner: async (...asked) => down ? { code: 1, stdout: '', stderr: 'offline' } : github.runner(...asked) }
+  await withPanel({ config: { models: fresh }, runner }, async (built) => {
+    const trial = await startBuild(built.server, { runner: 'agy', model: 'gem-new', trial: true })
+    down = true
+    const done = await finish(built, trial.id, resultOf({ handoff: await leaveHandoff(built.home, trial.id) }))
+    assert.deepEqual([done.status, done.pr], ['done', 103])
+    assert.ok((await viewOf(built)).trials.some((each) => each.value === 'gem-new'))
+  })
+})
+
+test('a build that failed, was stopped, or whose PR was never seen on GitHub proves nothing of its model', () => withPanel({ config: { models: fresh } }, async (built) => {
+  for (const status of ['failed', 'stopped', 'needsInput', 'answered', 'running']) proveModel(built.home, 'agy', 'gem-new-high', null, { status })
+  proveModel(built.home, 'agy', 'gem-new-high', null, { seen: 0 })
+  assert.ok((await viewOf(built)).trials.some((each) => each.value === 'gem-new'))
+  proveModel(built.home, 'agy', 'gem-new-high')
+  const view = await viewOf(built)
+  assert.deepEqual([of(view, 'agy').models.map((model) => model.value), view.trials.some((each) => each.value === 'gem-new')], [['gem-new'], false])
+}))
 
 test('the prompt says how to claim the task, names a branch that finds its way back, and carries the brief', () => withPanel({ task: { externalTicket: { system: 'jira', key: 'INV-7', url: null } } }, async (built) => {
   const { prompt } = await viewOf(built)

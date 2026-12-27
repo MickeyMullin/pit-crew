@@ -3,6 +3,7 @@
 import { execFile } from 'node:child_process'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
 import type { BuildView } from '../src/buildstore.ts'
 import type { RunnerName } from '../src/config.ts'
@@ -119,6 +120,17 @@ export const plantKey = async (home: string, key: string): Promise<void> => {
   const dir = join(home, '.hermes', 'profiles', 'pitview')
   await mkdir(dir, { recursive: true })
   await writeFile(join(dir, '.env'), `OPENROUTER_API_KEY=${key}\n`, { mode: 0o600 })
+}
+
+// an earlier build of some other item that finished on this model, which is what has the model offered
+export const proveModel = (home: string, runner: 'agy' | 'hermes', model: string, provider: string | null = null, over: { status?: string, seen?: 0 | 1 } = {}): void => {
+  const db = new DatabaseSync(join(home, '.local', 'state', 'pit-view', 'work.sqlite'))
+  try {
+    db.prepare('INSERT INTO builds (repo, dispatch_url, dispatch_id, actor, kind, runner, model, provider, model_source, status, started_at, pr_number, pr_seen) VALUES (?, ?, 9001, ?, ?, ?, ?, ?, ?, ?, ?, 9, ?)')
+      .run('octo-example/earlier', 'http://earlier.example.test', 'viewer', 'start', runner, model, provider, 'picked', over.status ?? 'done', '2026-10-01T12:00:00.000Z', over.seen ?? 1)
+  } finally {
+    db.close()
+  }
 }
 
 export const page = (server: PitServer): Record<string, string> => ({ 'X-Pit-View-Token': server.token, Origin: server.url })

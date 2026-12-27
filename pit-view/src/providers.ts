@@ -8,7 +8,7 @@ import type { Provider } from './sessions.ts'
 
 export const providers: readonly RunnerName[] = ['claude', 'codex']
 export const providerLabels: Readonly<Record<RunnerName, string>> = { claude: 'Claude', codex: 'Codex' }
-// every runner a build of a work item can be started on (section 13, Builds), each once a real build on it has been seen to finish, and the name the pages and Dispatch's notes give it. The owner had the Start panel begin with Claude and Codex (#1310) and asked for a task of its own to add other providers; #1311 is that task, and it added Gemini, which runs through agy, and OpenRouter's models, which run through Hermes. Every other tool gets the copied prompt
+// every runner a build of a work item can be started on (section 13, Builds), each once a real build on it has been seen to finish, and the name the pages and Dispatch's notes give it. The owner had the Start panel begin with Claude and Codex (#1310) and asked for a task of its own to add other providers; #1311 is that task, and it added Gemini, which runs through agy, and OpenRouter's models, which run through Hermes. Every other tool gets the copied prompt. Which models of the last two are offered is provenBy's in src/build.ts
 export const buildRunners: readonly RunRunner[] = ['claude', 'codex', 'agy', 'hermes']
 export const buildLabels: Readonly<Record<RunRunner, string>> = { ...providerLabels, agy: 'Gemini', hermes: 'OpenRouter' }
 export const otherProvider = (runner: RunnerName): RunnerName => runner === 'claude' ? 'codex' : 'claude'

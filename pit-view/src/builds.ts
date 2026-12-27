@@ -3,7 +3,7 @@
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { mkdir } from 'node:fs/promises'
-import { buildActor, buildAnswerMax, buildArgs, buildCommand, buildHandoffFile, buildInvocation, branchFor, answerWords, chooseBuildModel, doneNote, endedNote, instructionsText, parseBuildResult, questionNote, startNote } from './build.ts'
+import { anyModel, buildActor, buildAnswerMax, buildArgs, buildCommand, buildHandoffFile, buildInvocation, branchFor, answerWords, chooseBuildModel, doneNote, endedNote, instructionsText, parseBuildResult, provenBy, questionNote, startNote } from './build.ts'
 import type { BuildAnswer, BuildEarlier, BuildModel, BuildPlace, BuildResult } from './build.ts'
 import { taskBrief } from './buildbrief.ts'
 import { buildFact, buildView, openBuildStore } from './buildstore.ts'
@@ -455,7 +455,7 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
     const parsed = read.kind === 'file' ? parseBuildResult(read.text, row.branch!) : null
     const result: BuildResult | null = parsed?.ok === true ? parsed.value : null
     // a PR it opened is linked however it ended
-    let pr: { number: number, url: string | null } | null = null
+    let pr: { number: number, url: string | null, seen: boolean } | null = null
     let problem = read.kind === 'unsafe' ? 'badResult: result.json is not a plain file of its own' : parsed?.ok === false ? `badResult: ${parsed.error}` : null
     const notes: string[] = []
     if (result?.pr != null) {
@@ -465,14 +465,14 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
       else {
         const refused = work.launchLink(row.dispatchId, { repo: row.repo, kind: 'pr', ref: String(result.pr) })
         if (refused !== null) notes.push(refused)
-        pr = { number: result.pr, url: taken.pr?.url ?? null }
+        pr = { number: result.pr, url: taken.pr?.url ?? null, seen: taken.pr !== null }
         const handoff = await storeHandoff(row, result.pr, taken.pr?.head ?? null, result.handoff).catch((error: unknown) => `its handoff could not be stored: ${messageOf(error)}`)
         if (handoff !== null) notes.push(handoff)
         if (closed) return
       }
     }
     row = store.get(watched.id)!
-    const patch: Partial<Build> = { ...cost, ...(pr === null ? {} : { pr: pr.number }), summary: result?.summary ?? null }
+    const patch: Partial<Build> = { ...cost, ...(pr === null ? {} : { pr: pr.number, prSeen: pr.seen }), summary: result?.summary ?? null }
     if (watched.stopping) return giveUp(row.id, 'stopped', 'stopped by you', patch)
     if (problem !== null) return giveUp(row.id, 'failed', problem, patch)
     if (result === null) {
@@ -787,13 +787,14 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
 
   const start = async (dispatchId: number, input: unknown, actor: string, mayStart?: StartCheck): Promise<BuildView> => {
     open()
-    const usage = 'send { "runner": "claude" | "codex" | "agy" | "hermes", "model"?: "a registry id of that runner, or for claude the name of a model family" }'
+    const usage = 'send { "runner": "claude" | "codex" | "agy" | "hermes", "model"?: "a registry id of that runner, or for claude the name of a model family", "trial"?: true }'
     if (!isObject(input)) throw new BuildRefused(400, usage)
-    const { runner: asked, model: picked, ...rest } = input
+    const { runner: asked, model: picked, trial, ...rest } = input
     if (Object.keys(rest).length > 0) throw new BuildRefused(400, `unknown field ${Object.keys(rest)[0]}; ${usage}`)
     const runner = buildRunners.find((name) => name === asked)
     if (runner === undefined) throw new BuildRefused(400, `runner must be claude, codex, agy, or hermes; ${usage}`)
     if (picked !== undefined && (typeof picked !== 'string' || picked === '')) throw new BuildRefused(400, `model must be a registry id; ${usage}`)
+    if (trial !== undefined && (trial !== true || picked === undefined)) throw new BuildRefused(400, `trial must be true, with the model it tries; ${usage}`)
     const config = deps.config()
     const item = work.item(dispatchId)
     if (item === null || config.work === undefined) throw new BuildRefused(404, `work item ${dispatchId} is not in the work store`)
@@ -824,8 +825,11 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
       }
       permitted()
       const size = task.suggestedModel ?? null
-      const model = chooseBuildModel(config, runner, size, picked ?? null)
+      const offered = chooseBuildModel(config, runner, size, picked ?? null, provenBy(store.finishedOn()))
+      // a trial of a model that is offered by now is a start like any other
+      const model = trial === true && 'problem' in offered ? chooseBuildModel(config, runner, size, picked, anyModel) : offered
       if ('problem' in model) throw new BuildRefused(422, `${model.problem}. Nothing was started`)
+      const modelNotice = model !== offered ? 'A trial build: once it finishes with its PR on GitHub, the Start panel offers this model.' : model.notice
       const brief = taskBrief(db, config, settings, detail)
       // what Dispatch has still to be told of an earlier build goes first. A release that cannot be sent now is not sent later either while this build has the task
       await flush()
@@ -833,7 +837,7 @@ export const createBuilds = (deps: BuildsDeps): Builds => {
       const { row, failure } = await inTurn(async () => {
         open()
         permitted()
-        const made = store.create({ repo: config.repo, dispatchUrl, dispatchId, actor, kind: 'start', continues: null, runner, model: model.model, provider: model.provider ?? null, modelSource: model.source, modelNotice: model.notice, size, startedAt: iso(), brief, sessionId: newSession(runner) })
+        const made = store.create({ repo: config.repo, dispatchUrl, dispatchId, actor, kind: 'start', continues: null, runner, model: model.model, provider: model.provider ?? null, modelSource: model.source, modelNotice, size, startedAt: iso(), brief, sessionId: newSession(runner) })
         const failed = await sendClaim(made, { model: model.model, session: claimSession(made, made.sessionId), only: true }).then(() => null, (error: unknown) => ({ error }))
         return { row: made, failure: failed }
       })

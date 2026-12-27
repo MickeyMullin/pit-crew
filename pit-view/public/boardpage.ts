@@ -48,7 +48,7 @@ let view: View | null = null
 
 const popover = createWorkPopover(document)
 // the Start panel, whose Start is sendStart below
-const startPanel = createStartPanel(document, { token, say, start: (id, runner, model) => void sendStart(id, runner, model) })
+const startPanel = createStartPanel(document, { token, say, start: (id, runner, model, trial) => void sendStart(id, runner, model, trial) })
 
 const draw = (): void => {
   drawWorkCount(document, list)
@@ -201,11 +201,11 @@ const sendVerify = async (id: number): Promise<void> => {
 }
 
 // Start, pressed in the Start panel: the answer comes once the session has started, a fetch and a worktree later
-const sendStart = async (id: number, runner: BuildRunner, model: string | null): Promise<void> => {
+const sendStart = async (id: number, runner: BuildRunner, model: string | null, trial: boolean): Promise<void> => {
   if (state.start?.runner != null) return
   state.start = { id, runner, error: '' }
   draw()
-  const answer = await startBuild(token, id, runner, model)
+  const answer = await startBuild(token, id, runner, model, trial)
   state.start = answer.ok ? null : { id, runner: null, error: failText(answer) }
   await reload()
   if (answer.ok) say(`A build of work item #${id} has started in ${labelOf(runner)}`)

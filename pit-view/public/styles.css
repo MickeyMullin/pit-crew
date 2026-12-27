@@ -6149,6 +6149,20 @@ tr:focus-within .work-add,
   overflow-wrap: anywhere;
 }
 
+.start-panel-trials {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.start-panel-trial {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
 /* the Build panel of a work item's page (section 13 of DESIGN.md, Builds) */
 
 .build-line {

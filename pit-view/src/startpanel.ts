@@ -1,16 +1,18 @@
 // src/startpanel.ts
 // what the Start panel of a work item shows (section 13 of DESIGN.md, Builds, The Start panel): each provider's models with the one today's rules would choose, or the item's estimate, already picked; the prompt for a tool Pit View cannot start; and Estimate, which runs a low-cost model once and keeps what it said. Reading it claims, starts, and records nothing. Every dependency is an argument
 import type { DatabaseSync } from 'node:sqlite'
-import { branchFor, chooseBuildModel, sizeFamilies } from './build.ts'
-import type { BuildModel, BuildModelSource } from './build.ts'
+import { branchFor, chooseBuildModel, provenBy, sizeFamilies } from './build.ts'
+import type { BuildModel, BuildModelSource, Proven } from './build.ts'
 import { taskBrief, taskUrlOf } from './buildbrief.ts'
 import { BuildRefused, dispatchRefusal } from './builds.ts'
+import { openBuildStore } from './buildstore.ts'
 import type { Clock, Config, RunnerName, RunRunner, WorkSettings } from './config.ts'
 import type { DispatchClient, SuggestedModel, TaskDetail } from './dispatch.ts'
 import { chooseEstimator, estimatePrompt, estimateSha, openEstimateStore, runEstimate } from './estimate.ts'
 import type { Estimate, EstimateTask } from './estimate.ts'
 import type { Runner } from './github.ts'
 import { resolveModels } from './models.ts'
+import type { ModelEntry } from './models.ts'
 import { buildLabels, buildRunners, providerForNew, providers } from './providers.ts'
 import type { BuildProblems } from './providers.ts'
 import { branchTaskId } from './work.ts'
@@ -24,6 +26,8 @@ export type StartModel = { value: string | null, label: string }
 // the model picked for a provider as the panel opens, and what picked it
 export type StartPick = { value: string | null, source: BuildModelSource | 'estimate', notice: string | null }
 export type StartProvider = { runner: RunRunner, label: string, problem: string | null, models: StartModel[], pick: StartPick }
+// a registry model that is not offered, since no build on it has finished: value is its registry id, which a trial build is started with, label the name of its provider, and problem why that one cannot run now
+export type StartTrial = { runner: RunRunner, label: string, problem: string | null, value: string, model: string }
 // changed: the task's title, kind, description, or checklist is no longer what the estimate read
 export type EstimateView = Omit<Estimate, 'sha' | 'actor'> & { changed: boolean }
 export type StartView = {
@@ -34,28 +38,32 @@ export type StartView = {
   // the provider the panel opens on
   runner: RunRunner
   providers: StartProvider[]
+  // the models left out of providers until a trial build on them has finished
+  trials: StartTrial[]
   estimate: EstimateView | null
   prompt: string
 }
 
 // ---- the choices ----
 
-// null for a provider a build can run on that has no model to run: Gemini or OpenRouter with no entry of its own in the registry
-const providerChoices = (config: Pick<Config, 'models' | 'agent'>, runner: RunRunner, size: SuggestedModel | null, estimate: SuggestedModel | null): Pick<StartProvider, 'models' | 'pick'> | null => {
-  const own = resolveModels(config.models).registry.filter((entry) => entry.runner === runner)
-  const models: StartModel[] = own.map((entry) => ({ value: entry.id, label: entry.id === entry.model ? entry.id : `${entry.id} (${entry.model})` }))
+const modelLabel = ({ id, model }: ModelEntry): string => id === model ? id : `${id} (${model})`
+
+// null for a provider a build can run on that has no model to offer: Gemini or OpenRouter with no entry in the registry that a build has finished on
+const providerChoices = (config: Pick<Config, 'models' | 'agent'>, proven: Proven, runner: RunRunner, size: SuggestedModel | null, estimate: SuggestedModel | null): Pick<StartProvider, 'models' | 'pick'> | null => {
+  const own = resolveModels(config.models).registry.filter((entry) => entry.runner === runner && proven(entry))
+  const models: StartModel[] = own.map((entry) => ({ value: entry.id, label: modelLabel(entry) }))
   // what a start would have to be told to run this model: its registry id, else its name where that alone is taken as a model, else null. A Hermes model is the entry's provider and name together, since two entries may run one name through different providers
   const valueOf = ({ model, provider }: BuildModel): string | null => {
     if (model === null) return null
     const listed = own.find((entry) => entry.model === model && (provider === undefined || entry.provider === provider))
     if (listed !== undefined) return listed.id
-    const named = chooseBuildModel(config, runner, null, model)
+    const named = chooseBuildModel(config, runner, null, model, proven)
     return !('problem' in named) && named.model === model ? model : null
   }
   const offer = (value: string | null, model: string | null): void => {
     if (!models.some((each) => each.value === value)) models.push({ value, label: model ?? `${buildLabels[runner]}'s own default` })
   }
-  const ruled = chooseBuildModel(config, runner, size)
+  const ruled = chooseBuildModel(config, runner, size, null, proven)
   if ('problem' in ruled) return null
   const value = valueOf(ruled)
   offer(value, ruled.model)
@@ -69,10 +77,11 @@ const providerChoices = (config: Pick<Config, 'models' | 'agent'>, runner: RunRu
   return { models, pick: { value: sizedValue, source: 'estimate', notice: null } }
 }
 
-// the provider the panel opens on: the one whose model the build slot names, when the owner has set that slot, else the agent settings' own; when that one cannot run now, the other of Claude and Codex, or for Gemini and OpenRouter the agent settings' own
-const openOn = (config: Pick<Config, 'models' | 'agent'>, problems: BuildProblems): RunRunner => {
+// the provider the panel opens on: the one whose model the build slot names, when the owner has set that slot to a model that is offered, else the agent settings' own; when that one cannot run now, the other of Claude and Codex, or for Gemini and OpenRouter the agent settings' own
+const openOn = (config: Pick<Config, 'models' | 'agent'>, proven: Proven, problems: BuildProblems): RunRunner => {
   const slots = (config.models as { slots?: Record<string, unknown> } | undefined)?.slots
-  const named = typeof slots?.build === 'string' ? resolveModels(config.models).slots.build.runner : undefined
+  const slot = resolveModels(config.models).slots.build
+  const named = typeof slots?.build === 'string' && proven(slot) ? slot.runner : undefined
   if (named !== undefined && !providers.some((each) => each === named) && problems[named] === undefined) return named
   const preferred = providers.find((each) => each === named) ?? config.agent.runner
   const found = providerForNew(null, preferred, problems)
@@ -165,6 +174,7 @@ const taskOf = ({ task, checklist }: TaskDetail): EstimateTask => ({ title: task
 export const createStartPanel = (deps: StartPanelDeps): StartPanel => {
   const { db, clock, log } = deps
   const store = openEstimateStore(db)
+  const built = openBuildStore(db)
   const estimating = new Map<string, Promise<StartView>>()
   const closing = new AbortController()
 
@@ -186,16 +196,18 @@ export const createStartPanel = (deps: StartPanelDeps): StartPanel => {
     const { task } = detail
     const kept = closing.signal.aborted ? null : store.get(settings.dispatchUrl, task.id)
     const size = task.suggestedModel ?? null
+    const proven = provenBy(built.finishedOn())
     const name = branchFor(settings, task, clock.now(), deps.timeZone)
     return {
       id: task.id,
       title: task.title,
       size,
-      runner: openOn(config, problems),
+      runner: openOn(config, proven, problems),
       providers: buildRunners.flatMap((runner) => {
-        const choices = providerChoices(config, runner, size, kept?.size ?? null)
+        const choices = providerChoices(config, proven, runner, size, kept?.size ?? null)
         return choices === null ? [] : [{ runner, label: buildLabels[runner], problem: problems[runner] ?? null, ...choices }]
       }),
+      trials: resolveModels(config.models).registry.filter((entry) => !proven(entry)).map((entry) => ({ runner: entry.runner, label: buildLabels[entry.runner], problem: problems[entry.runner] ?? null, value: entry.id, model: modelLabel(entry) })),
       estimate: kept === null ? null : { size: kept.size, reason: kept.reason, runner: kept.runner, model: kept.model, at: kept.at, changed: kept.sha !== estimateSha(taskOf(detail)) },
       prompt: promptText({
         id: task.id,

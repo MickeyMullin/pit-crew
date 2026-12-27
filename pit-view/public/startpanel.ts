@@ -1,5 +1,5 @@
 // public/startpanel.ts
-// the Start panel of a work item (section 13 of DESIGN.md, Builds, The Start panel), opened by the one Start button of a Board card or of the item's page: the provider and any of its models, with the one the rules or the item's estimate choose already picked; Estimate, which asks a low-cost model for the size only when pressed; Copy prompt, which copies and does nothing else; and Start, which hands the choice to the page. It hangs on the document's body, so a redraw of the page leaves it as it is, and focus goes back to the Start button by its focus key. Every string an agent or the task wrote is set as text
+// the Start panel of a work item (section 13 of DESIGN.md, Builds, The Start panel), opened by the one Start button of a Board card or of the item's page: the provider and any of its models, with the one the rules or the item's estimate choose already picked; Estimate, which asks a low-cost model for the size only when pressed; Copy prompt, which copies and does nothing else; Start, which hands the choice to the page; and, apart from those choices, a trial build of each registry model that is not offered because no build on it has finished. It hangs on the document's body, so a redraw of the page leaves it as it is, and focus goes back to the Start button by its focus key. Every string an agent or the task wrote is set as text
 import type { StartProvider, StartView } from '../src/startpanel.ts'
 import { copyText } from './agentcell.ts'
 import { startFocusKey } from './buildview.ts'
@@ -12,8 +12,8 @@ import { estimateItem, failText, readStart } from './workapi.ts'
 
 export type StartPanelOptions = {
   token: string
-  // Start was pressed: the panel has closed. A null model leaves it to the rules
-  start: (id: number, runner: BuildRunner, model: string | null) => void
+  // Start was pressed, or with trial a model's Trial build: the panel has closed. A null model leaves it to the rules
+  start: (id: number, runner: BuildRunner, model: string | null, trial: boolean) => void
   // the page's live region
   say: (text: string) => void
 }
@@ -157,6 +157,17 @@ export const createStartPanel = (doc: Document, { token, start, say }: StartPane
       button(at.estimating ? 'Estimating…' : kept === null ? 'Estimate' : 'Estimate again', 'estimate', () => estimate(at), { title: 'Asks a low-cost model once how large a model this task needs, and keeps its answer', disabled: at.estimating }))
   }
 
+  // the models the choices above leave out, each with the one way to have it offered; null with none
+  const trialRows = (at: Open, { trials }: StartView): HTMLElement | null => trials.length === 0 ? null : h('div', { class: 'start-panel-trials', 'data-start-trials': '' },
+    h('p', { class: 'hint' }, 'Not offered yet, since no build on them has finished. A trial build does this work item as Start does, and once it finishes with its PR on GitHub the model is offered.'),
+    ...trials.map(({ runner, label, problem, value, model }) => h('div', { class: 'start-panel-trial' },
+      button('Trial build', `trial:${value}`, () => {
+        close()
+        start(at.id, runner, value, true)
+      }, { 'aria-label': `Trial build on ${model}` }),
+      h('span', {}, `${label}: ${model}`),
+      problem === null ? null : h('span', { class: 'work-problem' }, `could not run when last checked: ${problem}`))))
+
   const draw = (at: Open): void => {
     const focused = focusedKey(at.root, doc.activeElement)
     const { view } = at
@@ -165,13 +176,13 @@ export const createStartPanel = (doc: Document, { token, start, say }: StartPane
       h('p', { class: 'work-form-pr' }, h('span', { class: 'mono' }, `#${at.id}`), view === null ? '' : ` ${view.title}`),
       ...(view === null || provider === null
         ? [h('p', { class: at.problem === '' ? 'muted' : 'work-problem' }, at.problem === '' ? 'Reading the task…' : `The task could not be read: ${at.problem}`)]
-        : [...choices(at, view), estimateRow(at, view)].filter((part) => part !== null)),
+        : [...choices(at, view), estimateRow(at, view), trialRows(at, view)].filter((part) => part !== null)),
       h('div', { class: 'work-form-actions' },
         ...(view === null || provider === null ? [] : [
           button('Start', 'start', () => {
             const { value } = modelOf(at, provider)
             close()
-            start(at.id, provider.runner, value)
+            start(at.id, provider.runner, value, false)
           }, { class: 'button button-small button-primary', title: 'Claims the Dispatch task, makes a worktree and a branch, and starts a session that builds it, pushes the branch, and opens a draft PR' }),
           button('Copy prompt', 'copy', () => copy(at), { title: 'Copies the task as a prompt for another tool, whose agent claims it; Pit View changes nothing' }),
         ]),

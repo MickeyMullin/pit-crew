@@ -11,7 +11,7 @@ import { installFakeBrowser, press } from './fake-dom.ts'
 import type { FakeBrowser, FakeElement } from './fake-dom.ts'
 
 const view = (over: Partial<StartView> = {}): StartView => ({
-  id: 1501, title: 'Invented <b>search</b>', size: null, runner: 'claude', estimate: null, prompt: 'Invented prompt', ...over,
+  id: 1501, title: 'Invented <b>search</b>', size: null, runner: 'claude', trials: [], estimate: null, prompt: 'Invented prompt', ...over,
   providers: over.providers ?? [
     { runner: 'claude', label: 'Claude', problem: null, models: [{ value: 'sonnet', label: 'sonnet' }, { value: 'opus', label: 'opus' }], pick: { value: 'sonnet', source: 'slot', notice: null } },
     { runner: 'codex', label: 'Codex', problem: 'codex is signed out', models: [{ value: 'sol', label: 'sol (gpt-6.1-sol)' }, { value: null, label: 'Codex\'s own default' }], pick: { value: null, source: 'agent', notice: 'An invented notice.' } },
@@ -93,7 +93,7 @@ test('the panel reads the item, opens on the picked provider and model with why,
   pick(world.select(), 'opus')
   assert.equal(world.one('[data-start-why]').textContent, 'Your choice, for this build only.')
   press(world.one('[data-start-panel="start"]'))
-  assert.deepEqual([world.started, world.panel.isOpen(), world.asked.length], [[[1501, 'claude', 'opus']], false, 1])
+  assert.deepEqual([world.started, world.panel.isOpen(), world.asked.length], [[[1501, 'claude', 'opus', false]], false, 1])
 }))
 
 test('the other provider has its own models, says why it could not run and any notice, and a model with no name of its own leaves the choice to the rules', () => withWorld(async (world) => {
@@ -104,7 +104,7 @@ test('the other provider has its own models, says why it could not run and any n
   assert.match(world.one('[data-start-problem]').textContent, /codex is signed out/)
   assert.equal(world.one('[data-start-notice]').textContent, 'An invented notice.')
   press(world.one('[data-start-panel="start"]'))
-  assert.deepEqual(world.started, [[1501, 'codex', null]])
+  assert.deepEqual(world.started, [[1501, 'codex', null, false]])
 }))
 
 test('Gemini and OpenRouter are offered beside the two, with why their model is the one picked, and Start sends the runner', () => withWorld(async (world) => {
@@ -119,7 +119,23 @@ test('Gemini and OpenRouter are offered beside the two, with why their model is 
   press(world.one('[data-start-runner="hermes"]'))
   assert.deepEqual([world.select().value, world.one('[data-start-why]').textContent], ['router-b', 'Picked from the build slot of the model settings.'])
   press(world.one('[data-start-panel="start"]'))
-  assert.deepEqual(world.started, [[1501, 'hermes', 'router-b']])
+  assert.deepEqual(world.started, [[1501, 'hermes', 'router-b', false]])
+}))
+
+test('a model no build has finished on is among no provider\'s models, and only its own Trial build starts it, as a trial', () => withWorld(async (world) => {
+  world.open()
+  await world.asked[0]!.answer(200, view())
+  assert.equal(world.fake.document.querySelector('.start-panel [data-start-trials]'), null)
+  world.panel.close()
+  world.open()
+  await world.asked[1]!.answer(200, view({ trials: [
+    { runner: 'agy', label: 'Gemini', problem: 'agy is signed out', value: 'gem-new', model: 'gem-new (gem-new-high)' },
+    { runner: 'hermes', label: 'OpenRouter', problem: null, value: 'router-new', model: 'router-new' },
+  ] }))
+  assert.deepEqual(world.select().children.map((option) => option.textContent), ['sonnet', 'opus'])
+  assert.match(world.one('[data-start-trials]').textContent, /Not offered yet, since no build on them has finished\..*Gemini: gem-new \(gem-new-high\)could not run when last checked: agy is signed out.*OpenRouter: router-new/)
+  press(world.one('[data-start-panel="trial:router-new"]'))
+  assert.deepEqual([world.started, world.panel.isOpen()], [[[1501, 'hermes', 'router-new', true]], false])
 }))
 
 test('Estimate asks only when pressed, picks the model over an earlier choice, and shows the size, the reason as text, and when', () => withWorld(async (world) => {

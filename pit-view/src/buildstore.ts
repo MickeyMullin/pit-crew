@@ -46,6 +46,8 @@ export type Build = {
   startedAt: string
   finishedAt: string | null
   pr: number | null
+  // the PR was read on GitHub, on the build's own branch; false when it is there on the build's word alone
+  prSeen: boolean
   summary: string | null
   question: string | null
   // the owner's answer this session was given; null for any but an answer's
@@ -63,7 +65,7 @@ export type Build = {
 const columns: Readonly<Record<keyof Build, string>> = {
   id: 'id', repo: 'repo', dispatchUrl: 'dispatch_url', dispatchId: 'dispatch_id', actor: 'actor', kind: 'kind', continues: 'continues', runner: 'runner', model: 'model', provider: 'provider', modelSource: 'model_source', modelNotice: 'model_notice', size: 'size',
   status: 'status', branch: 'branch', base: 'base', baseSha: 'base_sha', worktree: 'worktree', dir: 'dir', brief: 'brief', sessionId: 'session_id', pid: 'pid', pidStartedAt: 'pid_started_at', startedAt: 'started_at', finishedAt: 'finished_at',
-  pr: 'pr_number', summary: 'summary', question: 'question', answer: 'answer', note: 'note', costUsd: 'cost_usd', outbox: 'outbox', reviewWanted: 'review_wanted', reviewRun: 'review_run', reviewNote: 'review_note',
+  pr: 'pr_number', prSeen: 'pr_seen', summary: 'summary', question: 'question', answer: 'answer', note: 'note', costUsd: 'cost_usd', outbox: 'outbox', reviewWanted: 'review_wanted', reviewRun: 'review_run', reviewNote: 'review_note',
 }
 
 const outboxOf = (value: SQLOutputValue | undefined): OutboxItem[] => {
@@ -78,13 +80,16 @@ const outboxOf = (value: SQLOutputValue | undefined): OutboxItem[] => {
 
 const toBuild = (row: Record<string, SQLOutputValue>): Build => {
   const values = Object.fromEntries(Object.entries(columns).map(([key, column]) => [key, row[column] ?? null]))
-  return { ...values, outbox: outboxOf(row.outbox), reviewWanted: Number(row.review_wanted) === 1 } as unknown as Build
+  return { ...values, outbox: outboxOf(row.outbox), prSeen: Number(row.pr_seen) === 1, reviewWanted: Number(row.review_wanted) === 1 } as unknown as Build
 }
 
 const stored = (key: keyof Build, value: Build[keyof Build]): string | number | null =>
   key === 'outbox' ? ((value as OutboxItem[]).length === 0 ? null : JSON.stringify(value)) : typeof value === 'boolean' ? Number(value) : value as string | number | null
 
 export type NewBuild = Pick<Build, 'repo' | 'dispatchUrl' | 'dispatchId' | 'actor' | 'kind' | 'continues' | 'runner' | 'model' | 'modelSource' | 'modelNotice' | 'size' | 'startedAt'> & Partial<Pick<Build, 'branch' | 'base' | 'baseSha' | 'worktree' | 'brief' | 'answer' | 'sessionId' | 'pr' | 'provider'>>
+
+// what a finished build ran on, which is what it proves
+export type FinishedOn = Pick<Build, 'runner' | 'model' | 'provider'>
 
 export type BuildStore = {
   create: (build: NewBuild) => Build
@@ -98,6 +103,8 @@ export type BuildStore = {
   running: () => Build[]
   // the rows with something left to do once their session has ended: Dispatch to tell, or a review to start
   pending: () => Build[]
+  // what every build that finished with a PR seen on GitHub ran on, whichever repository or item it was of
+  finishedOn: () => FinishedOn[]
   // every session a build ran in, for the scanners
   sessions: () => { repo: string, runner: string, sessionId: string | null, number: number | null }[]
 }
@@ -128,6 +135,8 @@ export const openBuildStore = (db: DatabaseSync): BuildStore => {
     },
     running: () => db.prepare('SELECT * FROM builds WHERE status = \'running\' ORDER BY id').all().map(toBuild),
     pending: () => db.prepare('SELECT * FROM builds WHERE outbox IS NOT NULL OR review_wanted = 1 ORDER BY id').all().map(toBuild),
+    finishedOn: () => db.prepare('SELECT DISTINCT runner, model, provider FROM builds WHERE status = \'done\' AND pr_seen = 1').all()
+      .map((row) => ({ runner: String(row.runner) as RunRunner, model: row.model === null ? null : String(row.model), provider: row.provider === null ? null : String(row.provider) })),
     sessions: () => db.prepare('SELECT repo, runner, session_id, pr_number FROM builds WHERE session_id IS NOT NULL ORDER BY id').all()
       .map((row) => ({ repo: String(row.repo), runner: String(row.runner), sessionId: String(row.session_id), number: row.pr_number === null ? null : Number(row.pr_number) })),
   }
@@ -138,10 +147,10 @@ const resumeOf = ({ runner, sessionId, worktree, model }: Build): string | null 
   runner !== 'agy' || sessionId === null || worktree === null ? null : `cd ${shellPath(worktree)} && agy --conversation ${shellWord(sessionId)}${model === null ? '' : ` --model ${shellWord(model)}`}`
 
 // a build as the pages and the API show it: never its brief, its process, or what Dispatch has still to be told in full
-export type BuildView = Omit<Build, 'brief' | 'pid' | 'pidStartedAt' | 'outbox' | 'dispatchUrl'> & { untold: number, resume: string | null }
+export type BuildView = Omit<Build, 'brief' | 'pid' | 'pidStartedAt' | 'prSeen' | 'outbox' | 'dispatchUrl'> & { untold: number, resume: string | null }
 
 export const buildView = (build: Build): BuildView => {
-  const { brief: _brief, pid: _pid, pidStartedAt: _started, outbox, dispatchUrl: _url, ...shown } = build
+  const { brief: _brief, pid: _pid, pidStartedAt: _started, prSeen: _seen, outbox, dispatchUrl: _url, ...shown } = build
   return { ...shown, untold: outbox.length, resume: resumeOf(build) }
 }
 

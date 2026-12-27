@@ -2,11 +2,12 @@
 // the pure half of a build (section 13 of DESIGN.md, Builds): the strict reading of result.json, the branch the template makes, the model a start runs on, the brief and what a session that goes on is handed, its command line, and what the notes say. Everything named is invented
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { answerWords, branchNameOf, briefText, buildArgs, buildHermesTurns, buildInvocation, chooseBuildModel, createOnlyHooks, doneNote, endedNote, instructionsText, parseBuildResult, questionNote, sizeFamilies, slugOf, startNote } from '../src/build.ts'
+import { answerWords, anyModel, branchNameOf, briefText, buildArgs, buildHermesTurns, buildInvocation, chooseBuildModel, createOnlyHooks, doneNote, endedNote, instructionsText, parseBuildResult, provenBy, provenModels, questionNote, sizeFamilies, slugOf, startNote } from '../src/build.ts'
 import type { BriefInput, BuildPlace } from '../src/build.ts'
 import { defaultBranchTemplate, defaultConfig } from '../src/config.ts'
-import type { Config } from '../src/config.ts'
+import type { Config, RunRunner } from '../src/config.ts'
 import { suggestedModels } from '../src/dispatch.ts'
+import type { SuggestedModel } from '../src/dispatch.ts'
 import { hermesMaxTurns, shellWord } from '../src/launcher.ts'
 import type { LaunchSpec } from '../src/launcher.ts'
 import { resolveModels } from '../src/models.ts'
@@ -94,23 +95,37 @@ test('Gemini and OpenRouter have neither sizes nor an agent model: the pick, the
   const registry = [{ id: 'sonnet', runner: 'claude', provider: 'anthropic', model: 'sonnet' }, { id: 'gem-a', runner: 'agy', provider: 'google', model: 'gem-a-high' }, { id: 'gem-b', runner: 'agy', provider: 'google', model: 'gem-b-high' }, { id: 'router-a', runner: 'hermes', provider: 'openrouter', model: 'maker/model-a' }, { id: 'router-b', runner: 'hermes', provider: 'openrouter', model: 'maker/model-b' }]
   const withModels = (models: unknown): Config => ({ ...defaultConfig(), models } as Config)
   const bare = withModels({ registry, slots: { build: 'sonnet' } })
-  assert.deepEqual(chooseBuildModel(bare, 'agy', null), { model: 'gem-a-high', source: 'registry', notice: null })
-  assert.deepEqual(chooseBuildModel(bare, 'hermes', null), { model: 'maker/model-a', provider: 'openrouter', source: 'registry', notice: null })
-  assert.deepEqual(chooseBuildModel(bare, 'agy', 'large', 'gem-b'), { model: 'gem-b-high', source: 'picked', notice: null })
-  assert.deepEqual(chooseBuildModel(bare, 'hermes', null, 'router-b'), { model: 'maker/model-b', provider: 'openrouter', source: 'picked', notice: null })
-  assert.deepEqual(chooseBuildModel(withModels({ registry, slots: { build: 'router-b' } }), 'hermes', null), { model: 'maker/model-b', provider: 'openrouter', source: 'slot', notice: null })
+  const choose = (config: Config, runner: RunRunner, size: SuggestedModel | null, picked: string | null = null) => chooseBuildModel(config, runner, size, picked, anyModel)
+  assert.deepEqual(choose(bare, 'agy', null), { model: 'gem-a-high', source: 'registry', notice: null })
+  assert.deepEqual(choose(bare, 'hermes', null), { model: 'maker/model-a', provider: 'openrouter', source: 'registry', notice: null })
+  assert.deepEqual(choose(bare, 'agy', 'large', 'gem-b'), { model: 'gem-b-high', source: 'picked', notice: null })
+  assert.deepEqual(choose(bare, 'hermes', null, 'router-b'), { model: 'maker/model-b', provider: 'openrouter', source: 'picked', notice: null })
+  assert.deepEqual(choose(withModels({ registry, slots: { build: 'router-b' } }), 'hermes', null), { model: 'maker/model-b', provider: 'openrouter', source: 'slot', notice: null })
   // a size is never guessed into a model of theirs, and the notice says so
-  assert.deepEqual(chooseBuildModel(bare, 'agy', 'large'), { model: 'gem-a-high', source: 'registry', notice: 'Dispatch suggests a large model, and a size names no Gemini model.' })
-  assert.deepEqual(chooseBuildModel(bare, 'hermes', null, 'gem-a'), { problem: 'gem-a runs on agy, not hermes' })
-  assert.deepEqual(chooseBuildModel(withModels({ registry: registry.slice(0, 1), slots: { build: 'sonnet' } }), 'hermes', null), { problem: 'the model registry has no OpenRouter model' })
+  assert.deepEqual(choose(bare, 'agy', 'large'), { model: 'gem-a-high', source: 'registry', notice: 'Dispatch suggests a large model, and a size names no Gemini model.' })
+  assert.deepEqual(choose(bare, 'hermes', null, 'gem-a'), { problem: 'gem-a runs on agy, not hermes' })
+  assert.deepEqual(choose(withModels({ registry: registry.slice(0, 1), slots: { build: 'sonnet' } }), 'hermes', null), { problem: 'the model registry has no OpenRouter model' })
   // a slot of theirs names no model for Claude
-  assert.match((chooseBuildModel(withModels({ registry, slots: { build: 'gem-a' } }), 'claude', null) as { notice: string }).notice, /The build slot names a model of Gemini, so Claude runs/)
+  assert.match((choose(withModels({ registry, slots: { build: 'gem-a' } }), 'claude', null) as { notice: string }).notice, /The build slot names a model of Gemini, so Claude runs/)
+  // one no build has finished on is passed over by every step, and refused when nothing else is left
+  const onlyB = provenBy([{ runner: 'hermes', model: 'maker/model-b', provider: 'openrouter' }])
+  assert.deepEqual(chooseBuildModel(withModels({ registry, slots: { build: 'router-a' } }), 'hermes', 'large', null, onlyB), { model: 'maker/model-b', provider: 'openrouter', source: 'registry', notice: 'Dispatch suggests a large model, and a size names no OpenRouter model. The build slot names router-a, and no build on it has finished yet.' })
+  assert.match((chooseBuildModel(bare, 'hermes', null, 'router-a', onlyB) as { problem: string }).problem, /^no build on router-a has finished yet/)
+  assert.match((chooseBuildModel(bare, 'agy', null) as { problem: string }).problem, /^no build on a Gemini model of the registry has finished yet/)
 })
 
-test('every Gemini and OpenRouter model Pit View ships has had a real build of its own', () => {
-  // each was seen to push its branch and open its PR in a real build. A model added to the built-in registry is added here once it has been too
-  const proven = ['deepseek-flash', 'kimi-code', 'qwen-coder-flash', 'gemini-4-neon-medium', 'gemini-4-carbon-medium', 'gemini-4-hydrogen-medium']
-  assert.deepEqual(resolveModels(undefined).registry.filter((entry) => entry.runner === 'agy' || entry.runner === 'hermes').map((entry) => entry.id), proven)
+test('a Gemini or OpenRouter model is proven by a finished build of just what it runs, never by its registry id; every one Pit View ships is, and any of Claude and Codex', () => {
+  const entries = resolveModels(undefined).registry
+  assert.deepEqual(entries.filter((entry) => !provenBy([])(entry)), [])
+  assert.equal(entries.filter((entry) => entry.runner === 'agy' || entry.runner === 'hermes').length, provenModels.length)
+  const kimi = entries.find((entry) => entry.id === 'kimi-code')!
+  // the id given to another model, and the model through another provider
+  assert.equal(provenBy([])({ ...kimi, model: 'maker/model-a' }), false)
+  assert.equal(provenBy([])({ ...kimi, provider: 'provider-b' }), false)
+  assert.equal(provenBy([])({ ...kimi, id: 'renamed' }), true)
+  assert.equal(provenBy([])({ ...kimi, runner: 'agy' }), false)
+  assert.equal(provenBy([{ runner: 'hermes', provider: 'provider-b', model: kimi.model }])({ ...kimi, provider: 'provider-b' }), true)
+  assert.equal(provenBy([])({ id: 'any', runner: 'codex', provider: 'openai', model: 'an-invented-model' }), true)
 })
 
 const input: BriefInput = {
