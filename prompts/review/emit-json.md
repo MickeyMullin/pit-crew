@@ -174,7 +174,7 @@ The fix's response, `pit-crew/fix-result@1`:
   - `outcome`: `"fixed"` when a commit answers it, pushed or not (`pushed` says which); `"notFixed"` when the run settled it without a fix (`noChange`, `disagree`, `outOfScope`, or the owner's answer); `"awaitingAnswer"` when the run stopped to ask before it was settled.
   - `commits`: the full SHAs of the commits that answer it, or `[]`.
   - `[]` when the PR had no request, and when the run stopped before gathering.
-- `checks`: one object per check in the verifying run, in the order run: `{ "name": "<the command as run>", "result": "passed" | "failed" | "notRun" }`, with `notRun` for a check that applied but could not run. `[]` when no fix was made.
+- `checks`: one object per check in the verifying run, in the order run (after a gate repair, each check once, with its last result): `{ "name": "<the command as run>", "result": "passed" | "failed" | "notRun" }`, with `notRun` for a check that applied but could not run. `[]` when no fix was made.
 - `pushed`: `{ "branch": "<branch>", "head": "<full SHA of the new head>", "commits": [ { "sha": "<full SHA>", "subject": "<subject line>" } ] }`, the commits in the order made, when the push landed; otherwise null. With `--new-pr`, `branch` is the new branch, never the PR's own.
 - `notPushedReason`: null when the push landed. Otherwise exactly one of:
   - `"nothingToFix"`: triage left no request to fix, and the run finished `"done"`.
@@ -347,8 +347,8 @@ What the flag never changes:
 - The one-attempt bound on fix mode, and the `Fix attempts:` line that carries it.
 - `review-pr` fixing only the viewer's own PR, confirmed by matching `gh api user` against the PR author login, never inferred from a checked-out branch.
 - `review-stack` never fixing, on any stack, under any authorship.
-- `fix-pr` acting only on the viewer's own PR, confirmed the same way; its push as its only GitHub write; its one fix attempt; and its report written before the push.
-- `fix-ci` acting only on the viewer's own PR, confirmed the same way; its push as its only GitHub write, with no check ever re-run; its never editing a tooling file; its one fix attempt; and its report written before the push.
+- `fix-pr` acting only on the viewer's own PR, confirmed the same way; its push as its only GitHub write; its one fix attempt, which a gate repair does not count toward; and its report written before the push.
+- `fix-ci` acting only on the viewer's own PR, confirmed the same way; its push as its only GitHub write, with no check ever re-run; its never editing a tooling file; its one fix attempt, which a gate repair does not count toward; and its report written before the push.
 - `update-pr` acting only on the viewer's own PR, confirmed the same way; its push of the PR's branch as its only GitHub write, a rebase only with `--force-with-lease` on the head it read; and its never rewriting a commit of the primary branch.
 - `relevancy-pr` acting only on the viewer's own PR, confirmed the same way; and its making no GitHub write and no change to any file, branch, or worktree, with `git fetch origin` its only write.
 - Where the report goes, what it says, and when it is written. The JSON describes the run; it never replaces the report or the chat response.
