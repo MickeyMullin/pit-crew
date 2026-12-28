@@ -77,7 +77,7 @@ gh pr create --repo <owner>/<repo> --base <base> --head <branch> --draft --title
 
 Stopping to ask:
 
-- **Write one self-contained question**: what you need decided, the choices, the one you recommend and why, and what stands so far. The owner reads it on the work item's page and answers there, and the answer reaches this same session, or a new one with your handoff, in the same worktree and on the same branch.
+- **Write one self-contained question**: what you need decided, the choices, the one you recommend and why, and what stands so far. Name each choice with a capital letter in brackets on its own line, from (A), and mark the recommended one inside its brackets, as `(A, recommended)`. The owner reads it on the work item's page and answers there, and the answer reaches this same session, or a new one with your handoff, in the same worktree and on the same branch.
 - Commit what stands first, unless it does not hold together even as a step; then leave it uncommitted and say so in the handoff. A stop before the push pushes nothing.
 - End the run: write the handoff and the result, and start nothing else while the question waits.
 
