@@ -9,6 +9,8 @@ deploy/
 
 # dev
 .worktrees/
+# nothing here installs any, but a checkout from when the app was in pit-view/ still holds its own
+node_modules/
 
 .DS_Store
 backups/

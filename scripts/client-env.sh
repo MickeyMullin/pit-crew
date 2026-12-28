@@ -5,8 +5,8 @@
 # Sourced, never run. This repo is public, so the prompts name the client only as
 # {{CLIENT_...}} placeholders, and the real values live in one file outside every
 # checkout: ~/.config/pit-crew/.env (PIT_CREW_ENV names another). The render runs
-# from two clones, by hand and on a Pit View deploy, and both read that file, so
-# there is no second copy to drift. .env.example documents each value.
+# from two clones, by hand and on a deploy, and both read that file, so there is
+# no second copy to drift. .env.example documents each value.
 #
 # The file is read as text and never sourced, so nothing in it can run. No
 # function here prints a value: messages name the key only.
@@ -14,8 +14,8 @@
 # The caller sets repo_root first. Written for bash 3.2, which macOS ships.
 
 # Every key a prompt may use. CLIENT_OTHER_NAMES is not here: it serves only the
-# check in pit-view/scripts/client-names.ts, which keeps its own copy of this list
-# (pit-view/test/clientnames.test.ts keeps the two in step).
+# check in scripts/client-names.mts, which keeps its own copy of this list
+# (test/client-names.test.mts keeps the two in step).
 client_keys="CLIENT_NAME CLIENT_CODE CLIENT_COMPANY CLIENT_REPO CLIENT_PROJECT CLIENT_TICKET_PREFIX"
 client_env_file="${PIT_CREW_ENV:-$HOME/.config/pit-crew/.env}"
 # The values a render used, kept beside it (deploy/ is gitignored) so sanitize.sh

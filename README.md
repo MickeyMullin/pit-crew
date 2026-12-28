@@ -20,8 +20,8 @@ For actual usage, the local machine's LLM/agents refer to a deployed copy of the
 | `commands/claude/` | Claude Code slash commands that invoke the prompts. |
 | `commands/skills/` | The same commands as `SKILL.md` skills, for Hermes, Codex, and agy (the Antigravity CLI). All three read the same format, so they share one tree. See [commands/README.md](commands/README.md). |
 | `bin/` | Executables the prompts call, rendered like the prompts. Today: `tandem-secondary`, which starts a tandem-mode secondary reviewer headless, read-only and offline, and installs its draft only if it validates. |
-| `pit-view/` | Pit View, a local dashboard for the pull requests in one GitHub repository. A separate Node app, outside the deploy trees; see "Pit View" below. |
-| `scripts/` | The two directions. `deploy-reviews.sh` renders sources into a runnable copy; `sanitize.sh` brings tested edits back. `test-deploy-reviews.sh` tests both against a throwaway home. `client-env.sh` is the part they share: it reads the client's names from your `.env`. |
+| `test/` | Tests of the prompts, the commands, `bin/`, and the check for the client's names. They run on Node alone, with nothing to install. |
+| `scripts/` | The two directions. `deploy-reviews.sh` renders sources into a runnable copy; `sanitize.sh` brings tested edits back. `test-deploy-reviews.sh` tests both against a throwaway home. `client-env.sh` is the part they share: it reads the client's names from your `.env`. `check.sh` runs every check in the repository, `client-names.mts` among them. |
 | `.env.example` | The client's names a real `.env` holds, with made-up values. See "The client's names" below. |
 | `TODO.md` | Open decisions not yet made. |
 | `LICENSE` | MIT. |
@@ -66,7 +66,7 @@ cp .env.example ~/.config/pit-crew/.env    # then put the real values in it
 scripts/deploy-reviews.sh                  # from your development checkout
 ```
 
-`~/.config/pit-crew/.env` is the only place it is read from. The render runs from two clones, by hand from your development checkout and from `~/app/pit-crew` on each Pit View deploy, and the checks run in worktrees too; a file outside all of them serves every one with no second copy to drift. A `.env` in a checkout is gitignored but not read, and a render that finds one says so. `PIT_CREW_ENV` names another file, for a test or another account.
+`~/.config/pit-crew/.env` is the only place it is read from. The render runs from two clones, by hand from your development checkout and from `~/app/pit-crew` on each deploy, and the checks run in worktrees too; a file outside all of them serves every one with no second copy to drift. A `.env` in a checkout is gitignored but not read, and a render that finds one says so. `PIT_CREW_ENV` names another file, for a test or another account.
 
 | Key | What it is | Used for |
 | --- | --- | --- |
@@ -76,13 +76,13 @@ scripts/deploy-reviews.sh                  # from your development checkout
 | `CLIENT_REPO` | The client's GitHub repository, `owner/name` | Which repository's work is billable |
 | `CLIENT_PROJECT` | The project's name in Skuld, exactly | The default project, and the sheet's last column |
 | `CLIENT_TICKET_PREFIX` | The letters before the number in a ticket key | How ticket keys are written |
-| `CLIENT_OTHER_NAMES` | Optional: any other names, separated by commas | The check and the release log only |
+| `CLIENT_OTHER_NAMES` | Optional: any other names, separated by commas | The check only |
 
 Write one `NAME=value` per line; spaces are fine and quotes are optional.
 
-**Without them, a prompt stops rather than guesses.** A prompt that needs a value you have not set is rendered as a short notice that tells the agent to do nothing and names what is missing, because Skuld creates a client it does not know. A value still the same as the example's counts as missing, for the same reason. The run prints a warning, renders everything else, and exits 0, so a missing `.env` never stops a Pit View deploy.
+**Without them, a prompt stops rather than guesses.** A prompt that needs a value you have not set is rendered as a short notice that tells the agent to do nothing and names what is missing, because Skuld creates a client it does not know. A value still the same as the example's counts as missing, for the same reason. The run prints a warning, renders everything else, and exits 0, so a missing `.env` never stops a deploy.
 
-**The check.** `pnpm check` in `pit-view/` fails when any file git tracks in this repository holds one of the values you set, however it is spelled (`Two Words`, `two-words`, `TwoWords`), and prints the file and the key, never the value. With no `.env` it cannot know the names, so it says it was SKIPPED and passes. `pnpm release:entry` replaces the same names with the example's in the task titles and summaries it copies from the board, and writes nothing until every value but `CLIENT_OTHER_NAMES` is set. Pit View's own `repo` setting is separate: it lives in `~/.config/pit-view/config.json`, and only its built-in default is the made-up repository.
+**The check.** `scripts/check.sh` fails when any file git tracks in this repository holds one of the values you set, however it is spelled (`Two Words`, `two-words`, `TwoWords`), and prints the file and the key, never the value. With no `.env` it cannot know the names, so it says it was SKIPPED and passes. `node scripts/client-names.mts` runs that part alone.
 
 ### Two placeholder conventions, deliberately different
 
@@ -422,21 +422,19 @@ clearly happened.
 
 ## Pit View
 
-`pit-view/` holds Pit View, a local dashboard for the pull requests in one GitHub repository: which PRs need your attention, which of your own are blocked or ready, and what closed today. It reads GitHub through `gh`, writes there only when you confirm a direct action, and reads the review reports in `~/agents/output` (by default) to show whether your own PRs have a current self-review.
+Several prompts name Pit View, the dashboard that starts them, reads the `events.jsonl` and `result.json` files they write, and posts what it has checked. It was an app in this repository until 2026-12-28. It is now part of Dispatch, a separate repository, and nothing here runs or deploys it; its last version here is commit `990e477`, in `pit-view/`.
 
-Pit View grants a review run no permission to post. A run's post goes through or is refused under your own Claude Code settings and auto mode's classifier. When the classifier refuses it, the run reads "review done, post not made", and you post the saved report with the drawer's confirmed Post it button.
+This repository still owns the prompts and commands it starts, so what they accept and write is a contract with it: the flags, the names and fields of the JSON schemas in `prompts/review/emit-json.md`, and the files in the run directory. Dispatch keeps a copy of the files its own tests read and says when one is out of date; refresh that copy after changing one here.
+
+## Checking a change
 
 ```bash
-cd pit-view
-pnpm install   # once, for the dev-only type checker
-pnpm dev       # the development instance, http://127.0.0.1:4792
+scripts/check.sh
 ```
 
-The deployed app runs from a clone of `master` at `~/app/pit-crew`, on http://127.0.0.1:4791, kept running by the `com.mickey.pit-view` launch agent; [pit-view/deploy/README.md](pit-view/deploy/README.md) covers deploying and updating it. The two instances keep separate config and state folders, so they run at the same time.
+It runs every check there is, in about a minute, and names each part that failed: no real home path and none of the client's names in any tracked file, the tests in `test/`, `scripts/test-deploy-reviews.sh`, and `shellcheck` when it is installed. It needs git and Node 26 or later, and installs nothing. Night Crew runs the same script on a commit before it lands.
 
-It needs Node 26 or later and a logged-in `gh`; [pit-view/README.md](pit-view/README.md) covers configuration and tests. Its design and rules live in [pit-view/DESIGN.md](pit-view/DESIGN.md), which is the authority for any change to it.
-
-It is not part of the deploy trees: `scripts/deploy-reviews.sh` and `scripts/sanitize.sh` never touch it, and it uses no `{{HOME}}` placeholders. It writes `~` and resolves it at runtime, and its config and cache live under your home directory, outside the repo. The repo's first rule still applies: no real home path, and no real client data, may be committed under `pit-view/`. Before committing there, `grep -rI --exclude-dir=node_modules "$HOME" pit-view` must print nothing.
+The tests in `test/` pin the wording of rules in the prompts, because a rewording that drops one changes what an unattended run does. When you change such a rule on purpose, change its test in the same commit. `node --test 'test/*.test.mts'` runs them alone.
 
 ## Setting up a machine
 
@@ -615,7 +613,7 @@ These hold for anyone working in this repo, human or agent:
 | Filled in or changed `~/.config/pit-crew/.env` | `scripts/deploy-reviews.sh` |
 | Deployed copy looks wrong or stale | `scripts/deploy-reviews.sh` to rebuild it |
 | Pulled changes from GitHub | `scripts/deploy-reviews.sh --install` |
-| Want the PR dashboard | Open http://127.0.0.1:4791 (the deployed app), or `pnpm dev` in `pit-view/` for the development instance on 4792 (`pnpm install` once first) |
+| About to commit | `scripts/check.sh` |
 | Need to undo a deploy | `cp -R backups/<timestamp>/deploy/. deploy/` |
 | Deploy refused: unsanitized edits | `scripts/sanitize.sh` to keep them, `--force` to discard |
 | `--install` exited 1 over an `~/agents` link | Run the commands it printed for that link, then `scripts/deploy-reviews.sh --install` again |

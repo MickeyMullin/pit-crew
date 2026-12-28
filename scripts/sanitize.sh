@@ -277,8 +277,8 @@ echo "No real home path remains in the sources."
 
 # The same for the client's names, as they are written in the .env or the record. A
 # two- or three-letter value is matched as a whole word, and a ticket prefix that short
-# only as written, since in lowercase it can be an ordinary variable name. pnpm check, in pit-view/,
-# reads every tracked file and also catches the names spelled another way.
+# only as written, since in lowercase it can be an ordinary variable name.
+# scripts/check.sh reads every tracked file and also catches the names spelled another way.
 for key in $client_keys; do
   value="$(client_value "$key")"
   [[ -n "$value" ]] || continue

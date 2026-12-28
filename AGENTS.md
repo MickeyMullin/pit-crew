@@ -34,13 +34,17 @@ Exit codes: `0` success, `1` error, `2` bad usage, `3` (`sanitize.sh --dry-run` 
 
 `scripts/test-deploy-reviews.sh` tests `deploy-reviews.sh`, and the client's names through `sanitize.sh`, against a throwaway home, touching nothing real; run it after changing either script or `scripts/client-env.sh`.
 
-## Pit View (`pit-view/`)
+## The checks (`scripts/check.sh`)
 
-`pit-view/` is Pit View, a local dashboard for the pull requests in one GitHub repository: a separate Node app with its own `package.json`, run in development with `pnpm dev` from `pit-view/` (`pnpm install` once first), on port 4792 with its own config and state folders. The deployed app is a separate clone of `master` at `~/app/pit-crew`, run from its `pit-view/` folder on port 4791 by the `com.mickey.pit-view` launch agent; `pit-view/deploy/README.md` covers deploying it. `pit-view/DESIGN.md` is its specification and master context, and the authority for any change there: read it before editing anything under `pit-view/`, follow its code conventions (section 4), and update it in the same change as any behavior change. It holds no task list or progress history: Pit View's tasks live in the Pit View project in Dispatch, so record progress there.
+`scripts/check.sh` runs every check in this repository, and Night Crew runs it on a commit before landing it: no real home path and none of the client's names in any tracked file (`scripts/client-names.mts`), the tests in `test/`, `scripts/test-deploy-reviews.sh`, and `shellcheck`. It takes about a minute, needs git and Node 26 or later, and installs nothing; keep it that way, with no `package.json` and no dependency. A test's fixtures are invented and must stay that way: no colleague logins, PR titles, job URLs, ticket keys, or repository names of the client's.
 
-It is not part of either tree above. `scripts/deploy-reviews.sh` and `scripts/sanitize.sh` do not touch it, it must not depend on either, and its own `pnpm` scripts never move files between the sources and `deploy/`. `pit-view/deploy/` is unrelated to the root `deploy/`: it is committed and holds only the launch agent's template, whose placeholders `pnpm service:install` fills into `~/Library/LaunchAgents`, never into the repo. It holds no `{{HOME}}` placeholders: it writes `~` and resolves it at runtime with `os.homedir()`, and its config, cache and the reports it reads live under the home directory, never in the repo.
+The tests in `test/` pin rules in the prompts word for word. A failing one means a rule changed: restore the rule, or, when the user asked for the change, update its test in the same commit. Never loosen a pin to get past it.
 
-The one rule covers it too. No real home path may be committed under `pit-view/`, and neither may real client data: colleague logins, PR titles, job URLs, ticket keys, or repository names other than its default config value. Its test fixtures are invented and must stay that way.
+## Pit View is in Dispatch
+
+Pit View, the dashboard that starts these prompts, is no longer in this repository. It is part of Dispatch, under `workflow/` there, and that repository's `workflow/DESIGN.md` is its specification. Nothing here runs or deploys it, so a request to change it is work in Dispatch, not here.
+
+The prompts still name it, and what they accept and write is a contract with it: the command names and flags, the `pit-crew/...@1` and `pit-view/...@1` JSON schemas, and the files in the run directory. Dispatch's tests read a copy of the files listed in its `workflow/contract.json`. After changing one of those here, tell the user that the copy needs `bun run contract:refresh` in Dispatch's `workflow/`, and that a changed flag, schema, or file name needs a matching change to the app.
 
 ## What to do, by situation
 
@@ -57,11 +61,11 @@ The one rule covers it too. No real home path may be committed under `pit-view/`
 | Rebuild the deployed copy | Run `scripts/deploy-reviews.sh` |
 | Set up a fresh machine | Follow README.md's "Setting up a machine": `scripts/deploy-reviews.sh --install` renders, installs, and links `~/agents/prompts` and `~/agents/bin` |
 | `--install` exited 1 over an `~/agents` link | Show the user what it printed and let them run the fix. Never move, delete, or repoint an existing link, file, or directory there yourself: it may be another checkout's render or someone's only copy of their work |
-| Change `scripts/deploy-reviews.sh`, `sanitize.sh`, or `client-env.sh` | Edit it, then run `scripts/test-deploy-reviews.sh` and `shellcheck -x scripts/*.sh` |
+| Change `scripts/deploy-reviews.sh`, `sanitize.sh`, or `client-env.sh` | Edit it, then run `scripts/check.sh`, which includes `scripts/test-deploy-reviews.sh` and `shellcheck` |
 | A prompt says it is not set up, or a deploy warns that client values are missing | Tell the user which values are named and that they go in `~/.config/pit-crew/.env`, then `scripts/deploy-reviews.sh`. Do not fill them in or guess them |
-| Add a client value a prompt needs | Add the key to `scripts/client-env.sh`, `exampleValues` in `pit-view/src/clientnames.ts`, `.env.example`, and the README's table; a test keeps the first three in step |
-| Change Pit View | Read `pit-view/DESIGN.md` first, edit in `pit-view/`, run `pnpm test` and `pnpm check` from `pit-view/`, then merge, push, and deploy to `~/app` per `pit-view/deploy/README.md` once no runs or sweeps are queued or running (wait or pause rather than restarting over active runs). Neither root script is involved |
-| Commit work | Run `git diff -- prompts commands bin` and confirm no real path or client name appears, run `pnpm check` in `pit-view/`, then commit |
+| Add a client value a prompt needs | Add the key to `scripts/client-env.sh`, `exampleValues` in `scripts/client-names.mts`, `.env.example`, and the README's table; a test keeps the first three in step |
+| Change Pit View | It is in Dispatch now; see "Pit View is in Dispatch" above |
+| Commit work | Run `git diff -- prompts commands bin` and confirm no real path or client name appears, run `scripts/check.sh`, then commit |
 
 ## Prohibitions
 
@@ -85,10 +89,7 @@ The one rule covers it too. No real home path may be committed under `pit-view/`
 ## Before you report a change as done
 
 - `scripts/deploy-reviews.sh` exits 0, or you ran `scripts/sanitize.sh` and it exits 0.
-- `git grep -I "$HOME" -- prompts commands bin scripts` returns nothing.
-- `pnpm check` in `pit-view/` passes. It also looks for the client's names in every tracked file; when it prints SKIPPED, there was no `.env` to check against, so say so.
-- For a change to `scripts/deploy-reviews.sh`, `sanitize.sh`, or `client-env.sh`, also: `scripts/test-deploy-reviews.sh` passes.
-- For a change under `pit-view/`, also: `pnpm test` and `pnpm check` pass in `pit-view/`, and `grep -rI --exclude-dir=node_modules "$HOME" pit-view` returns nothing.
+- `scripts/check.sh` passes. When it prints that the client names check was SKIPPED, there was no `.env` to check against, so say so.
 - Verified changes are committed, landed, and deployed per the table above rather than left uncommitted, with a concise summary of what changed and what ran in your closing note.
 
 ## Fix mode
