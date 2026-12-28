@@ -123,7 +123,7 @@ test('fix-ci keeps fix-pr\'s write rules: at most one push, never forced, and th
   assert.ok(prompt.includes('**Never `--force`, `--force-with-lease`, a `+` refspec, or `--no-verify`.**'))
   assert.ok(prompt.includes('git push origin HEAD:<branch>'))
   assert.match(prompt, /`gh api graphql` carries a `query` only, never a `mutation`\./)
-  assert.match(prompt, /\*\*That one run is the verification, and this command makes one fix attempt\.\*\*/)
+  assert.match(prompt, /\*\*The checks decide the push, and this command makes one fix attempt\.\*\*/)
   assert.match(prompt, /\*\*Write the report to `\{\{HOME\}\}\/agents\/output\/FIX-CI-<number>\.md`, overwriting any earlier one, before anything is pushed\*\*/)
 })
 

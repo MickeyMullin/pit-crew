@@ -38,7 +38,8 @@ for (const { name, path, install } of prompts) {
 
   test(`${name} fails the run on a second refusal, with the hook's message and the commands tried`, async () => {
     const prompt = await read(path)
-    assert.match(prompt, /- \*\*A second refusal, or any refusal the rule above does not cover, is a failure, never retried again\.\*\*/)
+    // the Fix prompts have two retry rules above it: formatting and gate repair
+    assert.match(prompt, name === 'update-pr' ? /- \*\*A second refusal, or any refusal the rule above does not cover, is a failure, never retried again\.\*\*/ : /- \*\*A second refusal, or any refusal the rules above do not cover, is a failure, never retried again\.\*\*/)
     const bullet = prompt.slice(prompt.indexOf('- **A second refusal'))
     assert.match(bullet.slice(0, bullet.indexOf('\n- ')), /the hook's message, the commands tried, (and )?the worktree's path/)
     assert.ok(!prompt.includes('- **A refused push is a failure, never retried.**'), 'the old blanket rule is gone')
@@ -143,3 +144,25 @@ test('fix-pr lists what a refused push reports with one Oxford comma list of fiv
   assert.ok(prompt.includes("with the error, the hook's message, the commands tried, the worktree's path, and the head of the unpushed commits, and stop and say so"))
   assert.ok(!prompt.includes("the commands tried, and the worktree's path, and the head"), 'the list is not split by a second conjunction')
 })
+
+for (const path of ['prompts/fix/fix-pr.md', 'prompts/fix/fix-ci.md']) {
+  test(`${path} repairs a mechanical gate without asking, outside the one fix attempt, and never by weakening it`, async () => {
+    const prompt = await read(path)
+    assert.match(prompt, /\*\*A mechanical gate failure is repaired, not asked about, and is not a fix attempt\.\*\*/)
+    assert.match(prompt, /a function or file size cap, a comment length or comment content rule, a coverage floor, or formatting/)
+    assert.match(prompt, /commit the repair as new commits, run the checks again, and push when they pass, with no question to the owner/)
+    assert.match(prompt, /no raised baseline, cap, or lowered floor, no coverage exclusion, no ignore directive or other new suppression, and no deleted, skipped, or loosened test/)
+    assert.match(prompt, /Moving an existing suppression that a formatter separated from its line back to that line is allowed/)
+    assert.match(prompt, /a test, type check, or build fails/)
+    assert.match(prompt, /a repair would change behavior/)
+    assert.match(prompt, /or a gate still fails after two rounds/)
+    assert.match(prompt, /\*\*Run the repository's cheap static gates before the last fix commit\*\*/)
+    assert.match(prompt, /each gate repair, with the gate and the commit that holds it/)
+  })
+
+  test(`${path} repairs a gate a pre-push hook refuses over, and still lands one push`, async () => {
+    const prompt = await read(path)
+    assert.match(prompt, /- \*\*A push a pre-push hook refuses over a mechanical gate is repaired and pushed once more\.\*\*/)
+    assert.match(prompt, /run the checks again, update the report, and push exactly once more with the same push command as before/)
+  })
+}
