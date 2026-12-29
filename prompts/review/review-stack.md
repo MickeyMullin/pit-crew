@@ -11,6 +11,10 @@ Re-reviews:
 - **Repeat it where feasible, and never drop a flag silently.** If the prior invocation cannot be repeated as written (the stack merged or closed, its top branch was deleted), say what changed and ask, or state the closest alternative, before starting. If any flag is dropped for any reason, say so in chat before the review starts, not afterward.
 - **A re-review is a full review under this prompt.** Re-resolve the stack, re-record the tip SHA, read the prior report, verify each prior finding, and treat the commits added to address them as the highest-risk surface, per the required passes. A yes to posting the prior report is not a yes to posting this one; offer again.
 
+Convergence:
+
+- Read `{{HOME}}/agents/prompts/review/convergence.md` in full before reviewing. Only its "Finding the cause" and "Continuity" sections apply. A stack review is always full, the re-review rules below included, and it never fixes.
+
 Tandem mode:
 
 - **Ordering when flags combine.** When the invocation carries more than one of `--tandem`, `--emit-json`, and `--no-post`, read each named shared file in full before doing anything else, in any order, then apply each file's own opening step (the emit-json run-directory check, the flag removals) before resolving the target. Where a bullet below says to read its file "before doing anything else", that means before anything other than reading those files.

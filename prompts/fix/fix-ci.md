@@ -28,6 +28,10 @@ Machine-readable output:
 - **Nothing to fix is not a failure.** When triage leaves no failure to fix (no check is failing on the head, or every failure is `flaky` or `noChange`), record `consolidate` once as `skipped` with the note `nothing to fix`, then `writeReport` as usual, then `post` once as `skipped` with the note `nothing to fix`, and write `result.json` as `"done"`.
 - Each of this prompt's instructions to stop and say so is a failure under `emit-json.md`; each instruction to stop and ask is a `"needsInput"` stop. A push still refused after the one format-and-retry, or refused for any other reason, is a failure here, not the "failed post" that `emit-json.md` treats as done (see "Pushing").
 
+Convergence:
+
+- Read `{{HOME}}/agents/prompts/review/convergence.md` in full before triaging. Only its "Fixing the cause" section applies, to every fix here that changes behavior.
+
 Target:
 
 - **First confirm the clone.** Read the repository this working directory points at with `gh repo view --json nameWithOwner`; if that fails, this is not a clone of a GitHub repository, so stop and say so. Then confirm that the `origin` remote names that same `<owner>/<repo>` both for fetching (`git remote get-url origin`) and for pushing (`git remote get-url --push origin`, which differs when `remote.origin.pushurl` is set); if either names another, stop and say so. This command edits real files in a clone and pushes to `origin` and nowhere else.
@@ -125,7 +129,7 @@ git worktree add --detach {{HOME}}/agents/worktrees/<repo>-fix-ci-<number>-<time
 - **If the PR is stacked, be more careful.** Fix only this layer. A failure whose real fix belongs in a lower layer is `needsJudgment`. Do not rebase, restack, or touch any other layer.
 - **Commit as new commits only.** Never amend, rebase, squash, reorder, or rewrite a commit, and never pass `--no-verify`. Prefer one commit per failing check; a commit that fixes several names each.
 - **Each commit message says which check it fixes and why the change is correct**, except a gate repair commit (see "Gate repairs") and the formatting commit a pre-push hook's refusal calls for, whose message is `Format` (see "Pushing"): a short subject line, then a body naming the check, what was wrong, and why this change fixes it. **No links, no `#<number>` or `GH-<number>` references, and no `@` mentions** in a commit message: GitHub turns those into cross-references or notifications when the commit is pushed. **No log text beyond a short error line, and never anything that looks like a secret.** **No AI attribution**: no co-author trailer, no "generated with" line, no model, provider, or agent name.
-- **Run the repository's cheap static gates before the last fix commit**: the format check, the comment length and content rules, the function and file size caps, and every other check the repository defines that only reads source, with no test run and no build. Find the commands where the repo says (its contributor and agent instructions, its package scripts or Makefile, its CI workflow), and repair what they report under the rules of "Gate repairs": in the change not yet committed, or, for a commit already made, in a new commit. This is part of making the fix: it is not the verification and not a repair round.
+- **Run the repository's cheap static gates before the last fix commit**: the lint, the format check, the comment length and content rules, the function and file size caps, and every other check the repository defines that only reads source, with no test run and no build. Find the commands where the repo says (its contributor and agent instructions, its package scripts or Makefile, its CI workflow), and repair what they report under the rules of "Gate repairs": in the change not yet committed, or, for a commit already made, in a new commit. This is part of making the fix: it is not the verification and not a repair round.
 
 Verifying:
 

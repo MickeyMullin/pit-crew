@@ -9,6 +9,10 @@ Re-reviews:
 - **A re-review is a full review under this prompt.** Re-derive the diff, re-record the HEAD SHA, read the prior report, verify each prior finding, and treat the changes made to address them as the highest-risk surface, per the required passes.
 - This is not the second pass under "After the fix", which this prompt runs on its own and which is single-agent under tandem mode. A re-review the user asks for is a new run and carries the prior flags.
 
+Convergence:
+
+- Read `{{HOME}}/agents/prompts/review/convergence.md` in full before reviewing. Its "Finding the cause" and "Continuity" sections apply to every review here, and "Fixing the cause" applies in fix mode, except that your fixes stay uncommitted: where it speaks of a commit, read the end of your edits. A review here is always full, the second pass included.
+
 Tandem mode:
 
 - If the invocation contains `--tandem` (optionally `--tandem=<id>[,<id>...]` or `--tandem=manual`) or `--tandem-secondary`, read `{{HOME}}/agents/prompts/review/tandem.md` in full before doing anything else. That file decides which of this prompt's sections run and which files you write; where the two differ, it wins. Without either flag, ignore it.
@@ -22,7 +26,7 @@ Scope:
 - **Include uncommitted work.** Staged changes, unstaged working-tree changes, and new untracked source files are all part of what the dev is about to push, so they are in scope. In each finding, note when the cited code is not yet committed.
 - Inspect relevant callers, schemas, APIs, tests, workflows, and surrounding code needed to understand the changes.
 - Check whether the branch still composes cleanly with the latest base branch.
-- If previous findings exist for this branch (see Output file below), explicitly verify whether each one is resolved. This prompt is meant to be re-run as the dev iterates, so prior-findings verification matters.
+- If previous findings exist for this branch (see Output file below), explicitly verify whether each one is resolved, with its state under "Continuity" in `convergence.md`. This prompt is meant to be re-run as the dev iterates, so prior-findings verification matters.
 - Do not review pre-existing base-branch code that this branch does not touch.
 
 Hard constraints (the working tree is live — treat it as sacred):
