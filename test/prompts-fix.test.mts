@@ -81,8 +81,8 @@ test('/fix-pr keeps every safety rule for every source: a finding is a request t
   assert.match(prompt, /Never `--force`, `--force-with-lease`, a `\+` refspec, or `--no-verify`\./)
   assert.match(prompt, /\*\*Stop and ask if any request is `needsJudgment`\.\*\*/)
   assert.match(prompt, /Run the repo's checks once, after the last fix is committed/)
-  assert.match(prompt, /\*\*Files outside this PR's diff are off limits, with one exception\*\*/)
-  assert.match(prompt, /\*\*Tooling files\*\* \(see "Triage"\) are off limits too/)
+  assert.match(prompt, /\*\*Files outside this PR's diff are allowed when a fix needs them\*\*/)
+  assert.match(prompt, /\*\*Tooling files\*\* \(see "Triage"\) are off limits, inside the diff or outside it/)
   assert.match(prompt, /a throwaway worktree, detached, pinned to the head SHA|create a throwaway worktree, detached, pinned to the head SHA/)
   // nothing to fix: no worktree and no push, local or remote
   assert.match(prompt, /Create no worktree, write the report under "Report", push nothing, and finish\./)
