@@ -55,6 +55,27 @@ test('a review is full unless every condition of a remediation review holds, and
   assert.match(scope, /only in a run without `--emit-json`, when the first pass was complete, the base ref and SHA have not changed, and every commit since the commit it reviewed is one this run pushed to answer it, with nothing unrelated in it/)
 })
 
+test('a context is read in either schema, and a base that moved keeps the review narrow only when the reviewer finds the move does not affect the PR', async () => {
+  const scope = section(await read(file), 'Review scope')
+  assert.match(scope, /with `schema` `"pit-view\/review-context@1"`, or `"pit-view\/review-context@2"` when it also has `baseMove`, `\{ from, to \}` \(see "When the base moved" below\); one without the other is malformed\./)
+  assert.match(scope, /its `schema` is one of the two above, and its `target` and `head` are the PR and the commit you review/)
+  assert.match(scope, /A base that moved, before the file was written or since, passes only as "When the base moved" says/)
+  assert.match(scope, /Each passes only when all of this holds, checked by you, whatever the file says:/)
+  assert.match(scope, /the old SHA is an ancestor of the new one \(`git merge-base --is-ancestor <old> <new>`\)/)
+  assert.match(scope, /`git merge-base <old> <head>` and `git merge-base <new> <head>` give the same commit/)
+  assert.match(scope, /\(`git diff --no-renames --name-only <old> <new>`\) touch none of the files the PR changes/)
+  assert.match(scope, /you have read what the new commits change \(`git diff <old> <new>`\), and none of it affects the PR/)
+  assert.match(scope, /When one of these fails, or you cannot tell, the review is full, with the reason `baseChanged`\. When all hold, review against the file's own `base`, and give that as the continuity's `base`\./)
+  assert.match(scope, /when the base moved, what its new commits do to the PR;/)
+  const emit = await read('prompts/review/emit-json.md')
+  assert.match(emit, /- `baseCheck`: optional, `\{ "from", "to", "evidence" \}`\. A remediation review whose context has a `baseMove` must have it, or Pit View refuses the review: `from` and `to` copied from `baseMove`/)
+  assert.match(emit, /Leave it out when the context has no `baseMove`\./)
+  assert.match(emit, /A remediation review gives the context's own `base`, also when the remote base has moved on since/)
+  // drafts are compared by the base they state, so in a remediation review each states the context's
+  assert.match(await read('prompts/review/conductor.md'), /the base ref and short SHA you compared with \(the review context's own `base` in a remediation review\)/)
+  assert.match(await read('prompts/review/review-pr.md'), /when the base moved, the base's old and new short SHAs and what you checked in between/)
+})
+
 test('each prompt states its own scope: stack and local always full, tandem full, and a conductor covers what its drafts missed', async () => {
   const stack = await read('prompts/review/review-stack.md')
   assert.match(stack, /A stack review is always full, the re-review rules below included, and it never fixes\./)
@@ -117,6 +138,9 @@ const decisions: Readonly<Record<string, string>> = {
   'a claim of resolution in the history': 'remediation verifiedFix: 1 unresolved [1]',
   'a recorded fix commit that also adds a feature': 'full unverifiedDelta: 1 resolved []',
   'an unrelated P3 met on the way': 'remediation verifiedFix: 1 resolved [], new preExisting [1]',
+  'a base that moved without affecting the PR': 'remediation verifiedFix: 1 resolved []',
+  'a base that moved after a context without a baseMove was written': 'remediation verifiedFix: 1 resolved []',
+  'a base that moved under code the PR calls': 'full baseChanged: 1 resolved []',
 }
 
 const scenarios = JSON.parse(await read('test/fixtures/convergence.json')) as Scenario[]

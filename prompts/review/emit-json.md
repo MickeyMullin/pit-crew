@@ -110,7 +110,8 @@ Response, `<run-dir>/result.json`:
 
   - `mode`: `"full"` or `"remediation"`, the scope the run completed, not the one it was asked for.
   - `reason`: `"verifiedFix"` for a remediation review. For a full one, `"initial"`, `"explicit"`, `"superseded"`, `"missingFindings"`, `"incomplete"`, `"baseChanged"`, `"unavailableCommit"`, `"restack"`, `"rebase"`, `"unverifiedDelta"`, or `"blocker"`.
-  - `base`: the remote base's `{ "ref", "sha" }` as the run resolved it, the SHA in full, or null when it was unavailable.
+  - `base`: the remote base's `{ "ref", "sha" }` as the run resolved it, the SHA in full, or null when it was unavailable. A remediation review gives the context's own `base`, also when the remote base has moved on since and passed "When the base moved" in `convergence.md`.
+  - `baseCheck`: optional, `{ "from", "to", "evidence" }`. A remediation review whose context has a `baseMove` must have it, or Pit View refuses the review: `from` and `to` copied from `baseMove`, and `evidence` one short sentence on what those commits change and why that does not affect the PR. Write it only after checking them as "When the base moved" in `convergence.md` says; when they affect the PR, or you cannot tell, the review is full instead, with the reason `baseChanged`. Leave it out when the context has no `baseMove`.
   - `assessments`, each `{ "ref", "state", "findings", "evidence" }`:
     - `ref`: `{ "reportId", "index" }`, the prior finding's place, from 1, in that report's own list, or null for a current finding no prior one matches. `reportId` is copied from the context, never made up.
     - `state`: with a `ref`, `"resolved"`, `"partial"`, `"unresolved"`, `"notApplicable"`, or `"regressed"`; with a null `ref`, `"introduced"`, `"preExisting"`, or `"unknown"`.

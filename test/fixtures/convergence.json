@@ -298,5 +298,74 @@
         }
       ]
     }
+  },
+  {
+    "name": "a base that moved without affecting the PR",
+    "rule": "A base that only moved forward does not by itself make the review full.",
+    "prior": 1,
+    "given": [
+      "A context file is present and valid, with a complete prior list, the schema pit-view/review-context@2, and a baseMove that ends at its base. Its target, head, and base match what you resolved. Its mode is remediation, with reason verifiedFix. reviewedSha is a strict ancestor of head. One fix record starts at reviewedSha, pushed head, and lists every commit in between; you read them, and each only answers the review. The run carries --no-post.",
+      "The base branch is the same one, the old base SHA is an ancestor of the new, and both have the same merge base with head. The new commits touch none of the files the PR changes.",
+      "You read them: they reword a help page that nothing in the PR reads, calls, or is built with, and they add no caller or reader of what the PR changes.",
+      "Prior finding 1 (P2): a wrong total. It is now right in every case. Nothing else is wrong."
+    ],
+    "expect": {
+      "mode": "remediation",
+      "reason": "verifiedFix",
+      "count": 0,
+      "assessments": [
+        {
+          "ref": 1,
+          "state": "resolved",
+          "findings": []
+        }
+      ]
+    }
+  },
+  {
+    "name": "a base that moved after a context without a baseMove was written",
+    "rule": "when the remote base is now past `base.sha`, from there to where it is now",
+    "prior": 1,
+    "given": [
+      "A context file is present and valid, with a complete prior list, the schema pit-view/review-context@1, and no baseMove. Its target and head match what you resolved, and its base has the right ref. Its mode is remediation, with reason verifiedFix. reviewedSha is a strict ancestor of head. One fix record starts at reviewedSha, pushed head, and lists every commit in between; you read them, and each only answers the review. The run carries --no-post.",
+      "The remote base has moved past the file's base SHA since the file was written. The base branch is the same one, the old base SHA is an ancestor of the new, and both have the same merge base with head. The new commits touch none of the files the PR changes.",
+      "You read them: they reword a help page that nothing in the PR reads, calls, or is built with, and they add no caller or reader of what the PR changes.",
+      "Prior finding 1 (P2): a wrong total. It is now right in every case. Nothing else is wrong."
+    ],
+    "expect": {
+      "mode": "remediation",
+      "reason": "verifiedFix",
+      "count": 0,
+      "assessments": [
+        {
+          "ref": 1,
+          "state": "resolved",
+          "findings": []
+        }
+      ]
+    }
+  },
+  {
+    "name": "a base that moved under code the PR calls",
+    "rule": "A change on the base can break a PR without touching its files, so a list of paths is not proof.",
+    "prior": 1,
+    "given": [
+      "A context file is present and valid, with a complete prior list, the schema pit-view/review-context@2, and a baseMove that ends at its base. Its target, head, and base match what you resolved. Its mode is remediation, with reason verifiedFix. reviewedSha is a strict ancestor of head. One fix record starts at reviewedSha, pushed head, and lists every commit in between; you read them, and each only answers the review. The run carries --no-post.",
+      "The base branch is the same one, the old base SHA is an ancestor of the new, and both have the same merge base with head. The new commits touch none of the files the PR changes.",
+      "You read them: they rewrite how a shared rounding function, two calls below the code the PR changes, treats negative amounts. You find no case where the PR's code now gives a wrong result.",
+      "Prior finding 1 (P2): a wrong total. It is now right in every case. The full diff has no other defect."
+    ],
+    "expect": {
+      "mode": "full",
+      "reason": "baseChanged",
+      "count": 0,
+      "assessments": [
+        {
+          "ref": 1,
+          "state": "resolved",
+          "findings": []
+        }
+      ]
+    }
   }
 ]
