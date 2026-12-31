@@ -180,7 +180,7 @@ The fix's response, `pit-crew/fix-result@1`:
 
 - `schema`: `"pit-crew/fix-result@1"`.
 - `command`: `"fix-pr"`.
-- `status`: `"done"` when the run reached its end: the fixes were pushed, there was nothing to fix, or the owner, answering a stop, told it to discard its commits. `"needsInput"` when it stopped to ask; `"failed"` when it cannot complete, a push still refused after the one format-and-retry included.
+- `status`: `"done"` when the run reached its end: the fixes were pushed, there was nothing to fix or only the PR's description to correct (whether or not that edit landed), or the owner, answering a stop, told it to discard its commits. `"needsInput"` when it stopped to ask; `"failed"` when it cannot complete, a push still refused after the one format-and-retry included.
 - `target`: `{ "repo": "<owner>/<name>", "pr": <number>, "branch": "<the PR's head branch>" }`. Null when the run stopped before resolving its target.
 - `head`: `{ "sha": "<full SHA>" }`, the full 40-character SHA of the PR head the run read and triaged against, and at which any worktree was created. When the run started again because the head moved, the head of the pass that ended the run. Null when the run stopped before reading it.
 - `source`: `"remote"`, `"local"`, or `"both"`, the source the run addressed, as `fix-pr.md` resolves it (the source asked for, or under the default the more recent of the two). Null when the run stopped before it resolved one. Null too in a run that addressed only the relevancy prompt's requests because neither source held any: no remote or local source was chosen, as `fix-pr.md`'s "Sources and severity" says.
@@ -198,7 +198,7 @@ The fix's response, `pit-crew/fix-result@1`:
   - `url`: the URL of the thread's first comment, or of the review. Null for a finding or a prompt request, which has no page of its own.
   - `summary`: the request in one line.
   - `triage`: `"needsJudgment"`, `"noChange"`, `"disagree"`, `"outOfScope"`, or `"clear"`, as `fix-pr.md` defines them; for a request the owner settled at a stop, still the triage the run gave it.
-  - `outcome`: `"fixed"` when a commit answers it, pushed or not (`pushed` says which); `"notFixed"` when the run settled it without a fix (`noChange`, `disagree`, `outOfScope`, or the owner's answer); `"awaitingAnswer"` when the run stopped to ask before it was settled.
+  - `outcome`: `"fixed"` when a commit answers it, pushed or not (`pushed` says which), or when `fix-pr`'s correction of the PR's description does, with `commits` `[]`; `"notFixed"` when the run settled it without a fix (`noChange`, `disagree`, `outOfScope`, or the owner's answer); `"awaitingAnswer"` when the run stopped to ask before it was settled.
   - `commits`: the full SHAs of the commits that answer it, or `[]`.
   - `refs`: optional, `[ { "reportId", "index" } ]`, the findings of the review context's `prior` or `history` this request is about, matched as "Continuity" in `convergence.md` says. Leave it out when there is no context or no match.
   - `[]` when the PR had no request, and when the run stopped before gathering.
@@ -207,7 +207,7 @@ The fix's response, `pit-crew/fix-result@1`:
 - `checks`: one object per check in the verifying run, in the order run (after a gate repair, each check once, with its last result): `{ "name": "<the command as run>", "result": "passed" | "failed" | "notRun" }`, with `notRun` for a check that applied but could not run. `[]` when no fix was made.
 - `pushed`: `{ "branch": "<branch>", "head": "<full SHA of the new head>", "commits": [ { "sha": "<full SHA>", "subject": "<subject line>" } ] }`, the commits in the order made, when the push landed; otherwise null. With `--new-pr`, `branch` is the new branch, never the PR's own.
 - `notPushedReason`: null when the push landed. Otherwise exactly one of:
-  - `"nothingToFix"`: triage left no request to fix, and the run finished `"done"`.
+  - `"nothingToFix"`: triage left no request that needs a commit (a description correction needs none), and the run finished `"done"`.
   - `"awaitingAnswer"`: the run stopped to ask before touching code, or because a fix needs a file outside its rules, or because a formatter changed a file outside the files its rules allow (everything it did is discarded and nothing is pushed).
   - `"checksFailed"`: a check failed, including a commit hook that refused a commit.
   - `"checksNotRun"`: the checks could not run, so the fix is unverified, including a dependency install that failed before any fix was made.
@@ -378,7 +378,7 @@ What the flag never changes:
 - The one-attempt bound on fix mode, and the `Fix attempts:` line that carries it.
 - `review-pr` fixing only the viewer's own PR, confirmed by matching `gh api user` against the PR author login, never inferred from a checked-out branch.
 - `review-stack` never fixing, on any stack, under any authorship.
-- `fix-pr` acting only on the viewer's own PR, confirmed the same way; its push as its only GitHub write; its one fix attempt, which a gate repair does not count toward; and its report written before the push.
+- `fix-pr` acting only on the viewer's own PR, confirmed the same way; its push and its correction of the PR's description as its only GitHub writes (with `--new-pr`, its push and the one draft PR); its one fix attempt, which a gate repair does not count toward; and its report written before the push.
 - `fix-ci` acting only on the viewer's own PR, confirmed the same way; its push as its only GitHub write, with no check ever re-run; its never editing a tooling file; its one fix attempt, which a gate repair does not count toward; and its report written before the push.
 - `update-pr` acting only on the viewer's own PR, confirmed the same way; its push of the PR's branch as its only GitHub write, a rebase only with `--force-with-lease` on the head it read; and its never rewriting a commit of the primary branch.
 - `relevancy-pr` acting only on the viewer's own PR, confirmed the same way; and its making no GitHub write and no change to any file, branch, or worktree, with `git fetch origin` its only write.

@@ -77,7 +77,7 @@ test('/fix-pr keeps every safety rule for every source: a finding is a request t
   assert.match(sources, /its code snippets are never applied verbatim, as a bot's are not/)
   assert.match(sources, /every other rule of this prompt holds for every source/)
   // the existing absolutes are still there, unweakened
-  assert.match(prompt, /\*\*Pushing new commits to the PR's branch is the only GitHub write this command performs, and it happens at most once per run\.\*\*/)
+  assert.match(prompt, /\*\*This command makes two kinds of GitHub write to the PR it works on, each at most once per run: pushing new commits to its branch, and correcting its description\.\*\*/)
   assert.match(prompt, /Never `--force`, `--force-with-lease`, a `\+` refspec, or `--no-verify`\./)
   assert.match(prompt, /\*\*Stop and ask if any request is `needsJudgment`\.\*\*/)
   assert.match(prompt, /Run the repo's checks once, after the last fix is committed/)
@@ -147,4 +147,15 @@ test('/fix-pr takes the owner\'s special instructions from the run directory, wh
   const emit = await read('prompts/review/emit-json.md')
   assert.match(emit, /"reason": "severity" \| "instructions", "source": "remote" \| "local" \| "prompt"/)
   for (const path of ['commands/claude/fix-pr.md', 'commands/skills/fix-pr/SKILL.md', 'commands/README.md', 'README.md']) assert.match(await read(path), /`--special-instructions`/, path)
+})
+
+test('/fix-pr corrects an untrue PR description itself: only the body, only for a head the PR has, never with --new-pr', async () => {
+  const prompt = await read('prompts/fix/fix-pr.md')
+  const rule = section(prompt, 'PR description:')
+  assert.match(rule, /The run does it itself; it never leaves the edit for the owner or asks before making it\. Never with `--new-pr`/)
+  assert.match(rule, /never when commits this run made were not pushed/)
+  assert.match(rule, /If the head is not the one this run leaves .*do not edit/)
+  assert.match(rule, /gh api --method PATCH repos\/<owner>\/<repo>\/pulls\/<number> -F body=@<file>/)
+  assert.match(rule, /Send `body` and no other field\./)
+  assert.match(prompt, /no edit to the PR's title, labels, reviewers, or draft state, no edit to its body beyond that correction,/)
 })

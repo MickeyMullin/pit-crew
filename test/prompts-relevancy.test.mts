@@ -198,7 +198,7 @@ test('a done relevancy result names its target, head, and upstream, and a run th
 test('guard, passes without the relevancy change: fix-pr keeps five of its existing constraint sentences word for word beside the relevancy prompt: the one write, no force, the stop to ask, the file rule, and findings as requests', async () => {
   const prompt = await read(fixPath)
   for (const sentence of [
-    '**Pushing new commits to the PR\'s branch is the only GitHub write this command performs, and it happens at most once per run.**',
+    '**This command makes two kinds of GitHub write to the PR it works on, each at most once per run: pushing new commits to its branch, and correcting its description.**',
     '**Never `--force`, `--force-with-lease`, a `+` refspec, or `--no-verify`.**',
     '- **Stop and ask if any request is `needsJudgment`.** Do this before creating a worktree or editing anything.',
     '- **Files outside this PR\'s diff are allowed when a fix needs them**: a caller, a fixture, a module the fix belongs in, a doc elsewhere, a test file, new or existing.',
